@@ -240,7 +240,7 @@
     },
     "scalar-type": {
       "comment": "12 WIRE_SCALARS plus prelude `str` and `simd<...>`/`buf<...>` (`String`/`Substring` are refused surface type heads).",
-      "match": "(?<!\\.)\\b(bool|str|u8|u16|u32|u64|i8|i16|i32|i64|f16|f32|f64)\\b|\\b(simd|buf)(?=\\s*<)",
+      "match": "(?<!\\.)\\b(bool|str|u8|u16|u32|u64|i8|i16|i32|i64|f16|f32|f64)\\b|\\b(simd|buf)(?=\\s*<)|\\b(closure)(?=\\s*\\()",
       "name": "support.type.primitive.blood"
     },
     "function-call": {

@@ -595,7 +595,7 @@
 			<key>comment</key>
 			<string>12 WIRE_SCALARS plus prelude `str` and `simd&lt;...&gt;`/`buf&lt;...&gt;` (`String`/`Substring` are refused surface type heads).</string>
 			<key>match</key>
-			<string>(?&lt;!\.)\b(bool|str|u8|u16|u32|u64|i8|i16|i32|i64|f16|f32|f64)\b|\b(simd|buf)(?=\s*&lt;)</string>
+			<string>(?&lt;!\.)\b(bool|str|u8|u16|u32|u64|i8|i16|i32|i64|f16|f32|f64)\b|\b(simd|buf)(?=\s*&lt;)|\b(closure)(?=\s*\()</string>
 			<key>name</key>
 			<string>support.type.primitive.blood</string>
 		</dict>

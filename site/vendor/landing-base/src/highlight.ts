@@ -15,7 +15,7 @@ const RULES: [RegExp, Role | null][] = [
   [/\br#[A-Za-z_]\w*/y, null], // a raw identifier such as r#test is a name, never a keyword
   [new RegExp(`\\b(?:${KEYWORDS.split(" ").join("|")})\\b`, "y"), "k"],
   [new RegExp(`\\b(?:${SCALARS.split(" ").join("|")})\\b`, "y"), "t"],
-  [/(?<!\.|\bfn\s+)\b(?:buf|simd)(?=<\s*[A-Za-z_[(])|(?<!\.)\bdyn\b(?=\s+[A-Za-z_])/y, "t"],
+  [/(?<!\.|\bfn\s+)\b(?:buf|simd)(?=<\s*[A-Za-z_[(])|\b(?:closure)(?=\s*\()|(?<!\.)\bdyn\b(?=\s+[A-Za-z_])/y, "t"],
   [/[A-Z]\w*/y, "t"],
   [/[a-z_]\w*(?=\s*\()/y, "f"],
   [/[A-Za-z_]\w*/y, null],

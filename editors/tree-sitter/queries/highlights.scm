@@ -91,7 +91,7 @@
 (type_parameter name: [(identifier) (raw_identifier)] @type)
 (scalar_type) @type.builtin
 ((type_segment (identifier) @type.builtin)
-  (#any-of? @type.builtin "simd" "buf"))
+  (#any-of? @type.builtin "simd" "buf" "closure"))
 
 ;;; Functions
 ;;; `field('name', $._bare_path)` repeats `name` on every dotted segment, and a
