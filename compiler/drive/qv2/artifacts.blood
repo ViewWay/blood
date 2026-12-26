@@ -259,7 +259,7 @@ priv fn qv2_wanted_arg_matches(decl: V2Decl, full: str, arg: Qv2WantedArg) -> bo
 }
 
 priv fn qv2_has_pkg(decls: [V2Decl], name: str) -> bool {
-    if !k2_scope_is_bare(name) { return false }
+    if blood.drive_core.pkg_name_fault(name) is .Some { return false }
     for d in decls { if d.name.pkg == name { return true } }
     false
 }
@@ -308,7 +308,7 @@ priv fn qv2_existing_blood_files(disk: blood.drive_core.Disk, root: str, names: 
 /// operands (path separators, `.blood`, or any existing `decl.path`) and verbatim matches
 /// (such as quoted `test "r#foo"` titles) untouched. Existing file operands are tagged
 /// `FileOnly` so `check r#foo.blood` never selects an unrelated quoted test with that title;
-/// bare `Package.name` operands in `.All` mode (`check`, not `build`) are tagged `PkgOnly` ahead
+/// non-`.blood` `Package.name` operands in `.All` mode (`check`, not `build`) are tagged `PkgOnly` ahead
 /// of symbols and namespaces (matching `lint` and `map`); normalized entries are tagged `PkgOnly`
 /// or `SymbolOnly` so `foo.r#blood` never matches `foo.blood`.
 /// Bump `SCOPED_DECLS_TAG` (`compiler/drive/qv2/evidence.blood`) if matching semantics change.
@@ -320,7 +320,7 @@ priv fn qv2_prepare_wanted(decls: [V2Decl], names: Vec<str>, mode: Qv2WantedMode
             out.push(Qv2WantedArg { key: n.clone(), kind: .FileOnly })
             continue
         }
-        if mode is .All && qv2_has_pkg(decls, n) {
+        if mode is .All && !n.ends_with(".blood") && qv2_has_pkg(decls, n) {
             out.push(Qv2WantedArg { key: n.clone(), kind: .PkgOnly })
             continue
         }

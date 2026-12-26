@@ -251,18 +251,42 @@ priv fn k2_paths(mut selected: K2Targets, rows: Vec<K2TestRoot>, kind: K2RowMatc
     hit
 }
 
-/// Match a bare `Package.name` operand with the same suite and campaign rules as a member
-/// directory, keeping inline tests and skipping non-test definitions when test files exist
-/// unless `--all-reaching` is set (preserving reachability walks when a package shares its
-/// namespace name).
+/// Match a `Package.name` operand (including dotted names) with the same suite and campaign
+/// rules as a member directory, keeping inline tests and skipping non-test definitions when
+/// test files exist unless `--all-reaching` is set (preserving reachability walks when a
+/// package shares its namespace name).
 priv fn k2_pkg_target(mut selected: K2Targets, roots: Vec<K2TestRoot>, retired: Vec<K2TestRoot>, pkg: str, request: TestRequest) -> bool {
-    if !k2_scope_is_bare(pkg) { return false }
+    if blood.drive_core.pkg_name_fault(pkg) is .Some { return false }
     let suites = request.cases is .Default && !request.all_reaching && (for r in roots {
         if r.pkg == pkg && test_file_path(r.path) { break true }
     } else { false })
     let current = k2_paths(mut selected, roots, .Pkg, pkg, suites, .Live, request)
-    let old = if suites { false } else { k2_paths(mut selected, retired, .Pkg, pkg, suites, .Retired, request) }
+    let old = if suites {
+        false
+    } else {
+        if request.cases is .Default { selected.needs_prior = true }
+        k2_paths(mut selected, retired, .Pkg, pkg, suites, .Retired, request)
+    }
     current || old
+}
+
+/// Whether `arg` matches any live or (under `.Default`) retired definition root verbatim,
+/// before `r#` normalization in `k2_name`.
+priv fn k2_has_verbatim_name(roots: Vec<K2TestRoot>, retired: Vec<K2TestRoot>, arg: str, cases: TestCases) -> bool {
+    for r in roots {
+        if r.name == arg { return true }
+        if cases is .Default {
+            if k2_name_matches(r.name, arg) { return true }
+        } else if !(cases is .Replay) && !(r.kind is .Definition) && k2_name_prefix(r.name, arg) {
+            return true
+        }
+    }
+    if cases is .Default {
+        for r in retired {
+            if r.kind is .Definition && k2_name_matches(r.name, arg) { return true }
+        }
+    }
+    false
 }
 
 priv const K2_EXACT_INDEX_THRESHOLD: u64 = 16u64
@@ -397,8 +421,16 @@ priv fn k2_targets(
             // treat an unmatched root like bare `blood test` (never setting `first_bare_idx` or calling `k2_by_name`).
             if key == "." { continue }
             if resolution is .PathsOnly || k2_explicit_path(arg.raw) { k2_no_target(mut selected, arg.raw) }
-            else if k2_pkg_target(mut selected, roots, change.retired, arg.raw, request) { continue }
+            else if !arg.raw.ends_with(".blood") && k2_pkg_target(mut selected, roots, change.retired, arg.raw, request) { continue }
             else {
+                if !arg.raw.ends_with(".blood") && !(request.cases is .Replay) {
+                    let norm = normalize_raw_ident_path(arg.raw)
+                    if norm != arg.raw
+                        && !k2_has_verbatim_name(roots, change.retired, arg.raw, request.cases)
+                        && k2_pkg_target(mut selected, roots, change.retired, norm, request) {
+                        continue
+                    }
+                }
                 if selected.first_bare_idx is .None && !arg.raw.ends_with(".blood") {
                     selected.first_bare_idx = .Some(idx)
                 }
