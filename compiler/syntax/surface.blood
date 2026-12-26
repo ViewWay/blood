@@ -194,6 +194,11 @@ pub enum SurfaceTypeKind {
     /// `|A, mut B| -> R from { a } fails E`: a closure parameter's type. `from_clause` is its
     /// written ceiling, the sibling parameters its result may hold: None when omitted.
     Closure { params: Vec<SurfaceTypeArg>, ret: Option<SurfaceTyId>, forwards_fails: bool, from_clause: Option<Vec<str>> = Option<Vec<str>>.None }
+    /// `closure(T) -> R from { cap }`: a stored closure type (A1). `capture` is the one
+    /// written capture-slot type (`from { cap }`); `.None` when `from` is omitted or written
+    /// empty (`from { }`). The checker refuses every stored closure type for now: parse
+    /// accepts the shape and resolve fails closed before any backend sees it.
+    StoredClosure { params: Vec<SurfaceTypeArg>, ret: Option<SurfaceTyId>, capture: Option<SurfaceTyId> = Option<SurfaceTyId>.None }
     /// Lane and literal width, independent of which shapes a target can execute.
     Simd { lane: std.meta.Scalar, width: u32 }
     /// `view T`: a T borrowed from where it came from, written in a field, a result or a type
@@ -321,6 +326,14 @@ pub enum SurfacePatKind {
     Tuple { items: Vec<SurfacePatId> }
     /// `A | B`: two or more alternatives, none itself an Or.
     Or { alts: Vec<SurfacePatId> }
+    /// `[a, b]` or `[a, ..rest]`: a slice pattern. `rest` is `.None` for the fixed-length
+    /// form, `.Some("")` for a bare `..`, and `.Some(name)` for `..name`. Elements after
+    /// `..` are refused at parse, so `suffix` stays empty.
+    Slice { prefix: Vec<SurfacePatId>, rest: Option<str> = Option<str>.None }
+    /// `lo..hi` or `lo..=hi` over scalar literals (`inclusive` is what the operator said); both
+    /// ends are written — an open end waits for optional range-end meta. Each end keeps its
+    /// spelling; resolve decodes it and refuses floats, strings and non-constant names.
+    Range { lo: str, hi: str, inclusive: bool }
     /// In a quote, `$p`: generator code giving a whole `std.meta.Pat`.
     Splice { expr: SurfaceExprId }
     /// In a quote, `$t.$v { .. }`, `$t.V { .. }` or `$t { .. }`: a variant of, or the struct

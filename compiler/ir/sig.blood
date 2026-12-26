@@ -500,7 +500,7 @@ pub enum SigNode {
     Layer { services: Vec<SlotPath>, self_ty: Option<TyId>, params: Vec<SigParam>, needs: Vec<SlotPath>, ambient_caps: u32 = 0, routes: Vec<LayerRoute> = [], state: Vec<SigStateField> = [], fails: Vec<SlotPath> = [], cleanups: Vec<SigCleanup> = [] }
     /// deriver, attrs and uses are body-zone in canonical form, so they are not interface: a
     /// @derive expansion reads the trait's Def under its own key.
-    Trait { origin: NominalOrigin, ops: Vec<SigOp>, defaults: Vec<u32> = [] }
+    Trait { origin: NominalOrigin, ops: Vec<SigOp>, defaults: Vec<u32> = [], sealed: bool = false }
     /// `op_needs[i]` is what the impl's method for trait op `i` needs, as written on that method
     /// (b3413); empty when no method needs a service. `impl_needs_union` orders them.
     Impl { target: SlotPath, args: Vec<TyId>, self_ty: TyId, ops: Vec<u32>, op_needs: Vec<SigOpNeeds> = [], op_inline: Vec<SigOpInline> = [] }

@@ -271,17 +271,19 @@ priv fn flow_lends_slot(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, oracl
     let ti = blood.Ordinal.index(ty)
     let is_view = (ti < g.types.nodes.len() && g.types.nodes[ti] is blood.TyNode.View)
         || (ti < d.type_own.len() && d.type_own[ti].refined_view)
-    if !is_view {
-        if flow_view_link(env, .None, g.types, ty, false) is ViewLink.Refined
-            && flow_thin_depth(g, env, .None, ty, [], false) is .None {
+   if !is_view {
+       if flow_view_link(env, .None, g.types, ty, false) is ViewLink.Refined
+           && flow_thin_depth(g, env, .None, ty, [], false) is .None {
+           fail blood.Unsupported { feature: blood.Feature.Budget, site: g.op_site(id) }
+       }
+       return false
+   }
+   match (flow_formal_depth(g, env, callee, type_args, ai - captures), flow_thin_depth(g, env, .None, ty, [], false)) {
+       (.Some(formal), .Some(arg)) => formal == arg + 1
+        _ => {
             fail blood.Unsupported { feature: blood.Feature.Budget, site: g.op_site(id) }
         }
-        return false
-    }
-    match (flow_formal_depth(g, env, callee, type_args, ai - captures), flow_thin_depth(g, env, .None, ty, [], false)) {
-        (.Some(formal), .Some(arg)) => formal == arg + 1
-        _ => fail blood.Unsupported { feature: blood.Feature.Budget, site: g.op_site(id) }
-    }
+   }
 }
 /// The loan on argument `input`'s own slot, where call `id` lends it (`LoanTable.slot_args`).
 priv fn flow_slot_arg(loans: LoanTable, id: blood.cfg.OpId, input: u64) -> Option<blood.cfg.LoanId> {

@@ -1093,9 +1093,12 @@ test "Strict: a catch-all binds from the switch temp only where no other leaf bi
         "${pre}fn f(move m: Msg) -> u64 { match m { Msg.Ping => peek_m(m), other => peek_m(other) } }",
         "${pre}fn f(move m: Msg) -> u64 { match m { Msg.Hello { body } => body.len + peek_m(m), other => peek_m(other) } }",
     ]
-    for src in ok_cases {
-        assert compile_probe_closed("${STRICT_STD}${src}", ".f")?.verdict == "accepted"
+    for k in 0..ok_cases.len() {
+        let src = ok_cases[k]
+        let verdict = compile_probe_closed("${STRICT_STD}${src}", ".f")?.verdict
+        assert verdict == "accepted"
     }
+    // DBG
     // A move out of a payload or the scrutinee that another leaf, or an arm body, only views.
     let escape_cases: Vec<str> = [
         "${pre}fn f(move r: Req) -> u64 { match r { Req { code: 0u64, msg: Msg.Ping } => 1u64, Req { msg: Msg.Hello { body }, .. } => take_s(move body), Req { msg: other, .. } => take_m(move other) } }",

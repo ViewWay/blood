@@ -1,0 +1,57 @@
+namespace blood.resolve;
+
+// b1-sealed: `@sealed` parses on `trait` and `service` declarations and lands on the resolved
+// definition; any other owner is refused with `sealed_wrong_owner`, a second `@sealed` or an
+// argument form is refused at the attribute split. Enforcement of the trait seal itself is
+// `check_impl_orphan`'s (compiler/check/types/traits/coherence.blood), covered beside it.
+
+/// Resolve the first item of `src` and return its definition kind.
+priv fn sealed_def_kind(src: str) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
+    let tree = blood.parse(src)?
+    let none = blood.Names { bindings: Map.new(), by_hash: Map.new(), prelude: [] }
+    let rows = blood.resolve.resolve_items_at(tree, [0], none, "t/src.blood")?
+    let d = rows[0].draft.def.clone()
+    d.kind
+}
+
+/// Resolve the first item of `src`: "ok", or the first diagnostic as `code:first-word`.
+priv fn sealed_reject_text(src: str) -> str {
+    try {
+        let tree = blood.parse(src)?
+        let none = blood.Names { bindings: Map.new(), by_hash: Map.new(), prelude: [] }
+        let _ = blood.resolve.resolve_items_at(tree, [0], none, "t/src.blood")?
+        "ok"
+    } catch { blood.Rejected { diags } => {
+        if diags.len() == 0 { return "rej:empty" }
+        let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+        "rej:${blood.code_name(diags[0].code)}:${words}"
+    }, blood.Unsupported { .. } => "unsup" }
+}
+
+test "a sealed trait resolves with the seal on its definition" {
+    assert match sealed_def_kind("namespace t;\n@sealed trait T { }\n")? { blood.DefKind.Trait { sealed, .. } => sealed, _ => false }
+}
+
+test "an unsealed trait keeps the seal off its definition" {
+    assert match sealed_def_kind("namespace t;\ntrait T { }\n")? { blood.DefKind.Trait { sealed, .. } => !sealed, _ => false }
+}
+
+test "a sealed service resolves with the seal on its definition" {
+    assert match sealed_def_kind("namespace t;\n@sealed service S { }\n")? { blood.DefKind.Service { sealed, .. } => sealed, _ => false }
+}
+
+test "an unsealed service keeps the seal off its definition" {
+    assert match sealed_def_kind("namespace t;\nservice S { }\n")? { blood.DefKind.Service { sealed, .. } => !sealed, _ => false }
+}
+
+test "a struct cannot carry the seal and names sealed_wrong_owner" {
+    assert sealed_reject_text("namespace t;\n@sealed struct S { x: u64 }\n").contains("sealed_wrong_owner")
+}
+
+test "a second sealed attribute on one trait is refused" {
+    assert sealed_reject_text("namespace t;\n@sealed @sealed trait T { }\n").contains("one @sealed per item")
+}
+
+test "sealed takes no arguments" {
+    assert sealed_reject_text("namespace t;\n@sealed(open) trait T { }\n").contains("takes no arguments")
+}

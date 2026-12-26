@@ -319,6 +319,7 @@ pub fn role_for_expr_head(k: blood.ExprHead) -> Role {
 pub fn role_for_type_head(k: blood.TypeHead) -> Role {
     match k {
         blood.TypeHead.Dyn => Role.Kw
+        blood.TypeHead.Closure => Role.Kw
         blood.TypeHead.Buf
         | blood.TypeHead.Simd
         | blood.TypeHead.String

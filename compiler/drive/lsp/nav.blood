@@ -547,6 +547,17 @@ priv fn lsp_nav_walk_ty(mut ctx: LspNavCtx, surf: blood.Surface, item_ns: str, t
                 lsp_nav_walk_ty(mut ctx, surf, item_ns, r, next)
             }
         }
+        .StoredClosure { params, ret, capture } => {
+            for p in params {
+                lsp_nav_walk_ty(mut ctx, surf, item_ns, p.ty, next)
+            }
+            if ret is .Some(r) {
+                lsp_nav_walk_ty(mut ctx, surf, item_ns, r, next)
+            }
+            if capture is .Some(c) {
+                lsp_nav_walk_ty(mut ctx, surf, item_ns, c, next)
+            }
+        }
         .Splice { expr } => lsp_nav_walk_expr(mut ctx, surf, item_ns, expr, next)
     }
 }
@@ -652,6 +663,21 @@ priv fn lsp_nav_walk_pat(
     let next = depth + 1u32
     match pat.kind {
         .Wildcard | .Lit { .. } => ()
+        .Range { .. } => ()
+        .Slice { prefix, rest } => {
+            for p in prefix {
+                lsp_nav_walk_pat(
+                    mut ctx, surf, item_ns, p, is_test, bind_locals, emit_heads, next,
+                )
+            }
+            if rest is Option.Some { value: name } {
+                if name.len() > 0 && bind_locals {
+                    let sp = lsp_nav_head_span(ctx.raw.view_of(), pat.span)
+                        ?? blood.lsp.ByteSpan.new(pat.span.lo.to_u64(), pat.span.hi.to_u64())
+                    lsp_nav_bind_local(mut ctx, name.clone(), sp)
+                }
+            }
+        }
         .Name { path } => {
             if !path.contains(".") {
                 if is_test && blood.pat_bare_name(path) {

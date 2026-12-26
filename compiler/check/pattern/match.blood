@@ -11,7 +11,7 @@ pub struct ArmDraft { pub plan: PatPlan, pub pattern: Pattern, pub scope: Vec<Bi
 /// An arm's guard: its PatGuard id and the view bindings it reads in place of the arm's own.
 pub struct ArmGuard { pub id: u32, pub views: Vec<PatBind> }
 
-pub struct PatTrail { pub ids: Vec<u64> }
+pub struct PatTrail { pub ids: Vec<u64>, pub origin: std.meta.Expr = std.meta.Expr { id: 0 } }
 
 pub fn PatTrail.fresh(trail: PatTrail, p: std.meta.Pat, pats: Vec<std.meta.PatNode>) -> Option<PatTrail> {
     if p.id >= pats.len() || trail.ids.contains(p.id) { .None } else {
@@ -540,7 +540,7 @@ pub fn match_expr(env: Env, mut s: State, r: Request) -> u32 fails { blood.Rejec
             let some_typed = for arm in arms { if !sibling_typed(env, arm.body) { break true } } else { false }
             let drafts: Vec<ArmDraft> = Vec.with_capacity(arms.len())
             for arm in arms {
-                let plan = pat_walk_cols(env, mut s, arm.pat, place, subject.columns, at, PatTrail { ids: [] })?
+                let plan = pat_walk_cols(env, mut s, arm.pat, place, subject.columns, at, PatTrail { ids: [], origin: r.expr })?
                 let p = pat_scope(mut s, plan, blood.Binder.Move)
                 if borrow || has_col_borrow { pat_downgrade_borrowed_linear_views(env, mut s, plan, borrow, mut p.bindings, at)? }
                 // Judged before the arm is written, so a `match` in it over a binding knows what the binding owns.
@@ -596,7 +596,7 @@ pub fn match_expr(env: Env, mut s: State, r: Request) -> u32 fails { blood.Rejec
                     ends.push(end)
                 }
                 sites.push(site(arms[i].body))
-                checked.push(Arm { pattern: std.mem.replace(mut drafts[i].pattern.normalized, Pat.Wild), guarded: arms[i].has_guard })
+                checked.push(Arm { pattern: std.mem.replace(mut drafts[i].pattern.normalized, Pat.Wild), guarded: arms[i].has_guard || drafts[i].plan.value_tests })
                 for ri in 0..drafts[i].plan.rows.len() {
                     let guard: Option<RowGuard> = match drafts[i].guard {
                         .Some(g) => .Some(RowGuard { id: g.id, views: pat_leaf(drafts[i].plan.rows[ri], g.views, s.pat_guards[g.id.to_u64()].entry, at)? })
@@ -841,4 +841,3 @@ priv fn match_pat_judge_in(env: Env, mut s: State, r: Request, scrutinee: std.me
 pub fn match_pat_judge_at(env: Env, mut s: State, r: Request, scrutinee: std.meta.Expr, t: blood.TyId, plan: PatPlan, bindings: Vec<PatBind>, mark: MatchStageMark) fails { blood.Rejected, blood.Unsupported } {
     let _ = match_pat_judge(env, mut s, r, scrutinee, t, plan, bindings, [mark])?
 }
-

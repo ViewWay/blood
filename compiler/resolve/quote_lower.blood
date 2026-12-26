@@ -771,6 +771,8 @@ priv fn ql_ty_inner(mut c: Ctx, mut r: QlRun, at: blood.TextSpan, kind: blood.Su
                 _ => fail gap(at, blood.Feature.Construct { what: blood.Construct.Quote })
             }
         }
+        blood.SurfaceTypeKind.StoredClosure { .. } =>
+            fail word_reject(blood.Code.UnsupportedType, at, "stored_closure_type_unsupported: `closure(T) -> R` parses but its checker is not built yet (A1 phase one); write `fn(T) -> R` for capture-free storage")
         _ => fail gap(at, blood.Feature.Construct { what: blood.Construct.Quote })
     }
 }

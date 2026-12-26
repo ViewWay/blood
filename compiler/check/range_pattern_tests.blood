@@ -1,0 +1,126 @@
+/// Range patterns (`a..b`, `a..=b`) end to end: parse, resolve, decide-tree lowering, and
+/// the span coverage in usefulness. Execution tests run one file in the VM
+/// (`check_k2_run`); refusal tests read the first diagnostic's code and its greppable name.
+namespace blood.check;
+
+/// `entry` of a one-file package, run in the eval VM.
+priv fn rpe_run(source: str) -> u64 needs { std.os.Libc } fails { blood.drive.CloseFault, blood.drive.ManifestRefusal, blood.drive_core.StageUnknown, NotFound, blood.drive_core.IoFailed, blood.drive_core.Corrupt, blood.Unsupported, blood.Rejected, std.Malformed, blood.eval.Gap, blood.eval.Trap } {
+    check_k2_run([], source, "app.entry", 400000)?
+}
+
+/// A source program's verdict: "accepted", the first refusal's code name, or its first word.
+priv fn rpe_verdict(text: str, items: u64) -> str fails { blood.Rejected, blood.Unsupported } {
+    let (d, env) = wf_source(text, [i.to_u32() for i in 0..items])?
+    try { check_draft(d, env)?; "accepted" } catch {
+        blood.Rejected { diags } => {
+            if diags.len() == 0 { return "rej:empty" }
+            let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+            "${diags[0].code.name()}:${words}"
+        }
+        blood.Unsupported { feature } => "unsupported ${feature.name()}"
+    }
+}
+
+
+/// Resolve the whole file `src`: "ok", or the first diagnostic as `code:first-word`.
+priv fn rpe_text(src: str) -> str {
+    try {
+        let tree = blood.parse(src)?
+        let none = blood.Names { bindings: Map.new(), by_hash: Map.new(), prelude: [] }
+        let ids: Vec<u32> = [i.to_u32() for i: u64 in 0..tree.items.len()]
+        let _ = blood.resolve.resolve_items_at(tree, ids, none, "app/src.blood")?
+        "ok"
+    } catch { blood.Rejected { diags } => {
+        if diags.len() == 0 { return "rej:empty" }
+        let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+        "rej:${blood.code_name(diags[0].code)}:${words}"
+}, blood.Unsupported { .. } => "unsup" }
+}
+
+/// Link a one-file package: "accepted", or the first fault as `code` (coverage totality runs
+/// here, so a non-exhaustive match names `non_exhaustive_match`).
+priv fn rpe_link(src: str) -> str fails { blood.Rejected, blood.Unsupported } {
+    try {
+        let _ = check_k2_link([], src, "app.entry")?
+        "accepted"
+    } catch { blood.drive.CloseFault.Check { fault } => match fault.why {
+        .Rejected { diags } => if diags.len() != 0 { blood.code_name(diags[0].code) } else { "rej" }
+        _ => "cf",
+    }, _ => "fault" }
+}
+
+test "range patterns: half-open and closed arms hit and miss at their ends" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn pick(n: u64) -> u64 { match n { 0..9 => 1, 9..=100 => 2, _ => 3 } }\nfn entry() -> u64 { pick(0) * 100 + pick(8) * 10 + pick(9) + pick(100) * 2 + pick(101) }\n"
+        assert rpe_run(src)? == 119u64
+    }
+}
+
+test "range patterns: an unsigned domain fully divided by ranges is exhaustive with no wildcard" {
+    provide { std.os.Libc } {
+        let full = "namespace app;\nfn pick(n: u8) -> u64 { match n { 0..=63 => 1, 64..=127 => 2, 128..=191 => 3, 192..=255 => 4 } }\nfn entry() -> u64 { pick(0) + pick(63) * 10 + pick(200) * 100 }\n"
+        assert rpe_run(full)? == 411u64
+    }
+    // One quadrant missing: the match is not exhaustive.
+    let hole = "namespace app;\nfn pick(n: u8) -> u64 { match n { 0..=63 => 1, 64..=127 => 2, 192..=255 => 4 } }\nfn entry() -> u64 { pick(0) }\n"
+    assert rpe_link(hole)? == "non_exhaustive_match"
+}
+
+test "range patterns: same-arm alternatives cover disjoint spans" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn pick(n: u64) -> u64 { match n { 0..=9 | 20..=29 => 1, _ => 0 } }\nfn entry() -> u64 { pick(5) * 100 + pick(25) * 10 + pick(15) }\n"
+        assert rpe_run(src)? == 110u64
+    }
+}
+
+test "range patterns: a variant payload carries one" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nenum Code { Code(u64) }\nfn pick(c: Code) -> u64 { match c { .Code(0x20..=0x7e) => 1, .Code(_) => 0 } }\nfn entry() -> u64 { pick(.Code(65)) * 10 + pick(.Code(9)) }\n"
+        assert rpe_run(src)? == 10u64
+    }
+}
+
+test "range patterns: a tuple arm matches two range columns" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn pick(p: (u64, u64)) -> u64 { match p { (1..=9, 10..=99) => 1, _ => 0 } }\nfn entry() -> u64 { pick((5, 50)) * 10 + pick((50, 5)) }\n"
+        assert rpe_run(src)? == 10u64
+    }
+}
+
+test "range patterns: signed ends hit in value order" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn pick(n: i8) -> u64 { match n { -128..=0 => 1, 1..=127 => 2, _ => 3 } }\nfn entry() -> u64 { pick(-128) * 100 + pick(0) * 10 + pick(1) + pick(127) * 2 + pick(-5) }\n"
+        assert rpe_run(src)? == 117u64
+    }
+}
+
+test "range patterns: a runtime binding as an end is refused" {
+    let src = "namespace app;\nfn pick(n: u64, lo: u64) -> u64 { match n { lo..10 => 1, _ => 0 } }\nfn entry() -> u64 { 0 }\n"
+    assert rpe_text(src).contains("non_const_range_bound")
+}
+
+test "range patterns: float ends are refused" {
+    let src = "namespace app;\nfn pick(x: f64) -> u64 { match x { 0.0..1.0 => 1, _ => 0 } }\nfn entry() -> u64 { 0 }\n"
+    assert rpe_text(src).contains("float_range_pattern")
+}
+
+test "range patterns: an inverted range is refused" {
+    let src = "namespace app;\nfn pick(n: u64) -> u64 { match n { 10..=1 => 1, _ => 0 } }\nfn entry() -> u64 { 0 }\n"
+    assert rpe_verdict(src, 1)?.contains("inverted_range")
+}
+
+test "range patterns: an empty range is refused" {
+    let src = "namespace app;\nfn pick(n: u64) -> u64 { match n { 5..5 => 1, _ => 0 } }\nfn entry() -> u64 { 0 }\n"
+    assert rpe_verdict(src, 1)?.contains("empty_range")
+}
+
+test "range patterns: an open end is refused at parse" {
+    let src = "namespace app;\nfn pick(n: u64) -> u64 { match n { 9.. => 1, _ => 0 } }\nfn entry() -> u64 { 0 }\n"
+    assert rpe_text(src).contains("writes both ends")
+}
+
+test "range patterns: a bare range in a let is refutable" {
+    let src = "namespace app;\nfn f(x: u64) -> u64 { let 1..=9 = x\n x }\nfn entry() -> u64 { 0 }\n"
+    let v = rpe_verdict(src, 1)?
+    assert v != "accepted"
+}

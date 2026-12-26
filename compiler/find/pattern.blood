@@ -380,7 +380,7 @@ priv fn lower_type_arg(mut p: Pattern, s: blood.Surface, t: blood.SurfaceTyId, n
         .Array { elem, len } => .Array { elem: lower_type_arg(mut p, s, elem, ns, depth + 1)?, len }
         .Tuple { items } => .Tuple { items: lower_type_args(mut p, s, items, ns, depth + 1)? }
         .View { elem } => .View { elem: lower_type_arg(mut p, s, elem, ns, depth + 1)? }
-        .Fn | .Closure | .Simd | .Splice | .Any => fail shape(at)
+        .Fn | .Closure | .StoredClosure | .Simd | .Splice | .Any => fail shape(at)
     }
     push_ty(mut p, move node, at)?
 }

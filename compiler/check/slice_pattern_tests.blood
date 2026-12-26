@@ -1,0 +1,318 @@
+/// Slice patterns (`[a, b]`, `[a, ..rest]`, `[]`): the surface, resolve and check halves are
+/// live for fixed-length forms — length test, element binders in place, and length coverage
+/// (`[]` + exact arms exhaustive on arrays, dynamic domains closed only by `_`). `..rest`
+/// waits for the cfg tail-slice step and is refused with `slice_pattern_checker_pending`.
+namespace blood.check;
+
+/// Resolve a one-item file and describe its patterns: `ok:<slices>` with each `Slice` node's
+/// `rest` shape (`none`/`skip`/`bind:name`), or the first failure as `code` / `unsup:<feature>`.
+priv fn sl_load(src: str) -> str fails { blood.Unsupported } {
+    try {
+        let f = blood.resolve.expr_fixture(src, [])?
+        let d = f.c.d.clone()
+        let text = "ok"
+        let n = d.pats.len()
+        loop (i: u64 = 0) {
+            if i >= n { break }
+            let p = d.pats[i]
+            if p is std.meta.PatNode.Slice { prefix, rest, .. } {
+                let rtext = match rest {
+                    Option.None => "none"
+                    Option.Some(std.meta.SliceRest.Skip) => "skip"
+                    Option.Some(std.meta.SliceRest.Bind { name }) => "bind:${name}"
+                }
+                text.push(" slice${prefix.len()}:${rtext}")
+            }
+            continue(i + 1)
+        }
+        text
+    } catch {
+        blood.Rejected { diags } => if diags.len() != 0 { blood.code_name(diags[0].code) } else { "rej" }
+        blood.Unsupported { feature } => "unsup:${blood.feature_name(feature)}"
+    }
+}
+
+/// Resolve the whole file `src`: "ok", or the first diagnostic as `code:first-word`.
+priv fn sl_reject(src: str) -> str {
+    try {
+        let tree = blood.parse(src)?
+        let none = blood.Names { bindings: Map.new(), by_hash: Map.new(), prelude: blood.resolve.std_prelude() }
+        let ids: Vec<u32> = [i.to_u32() for i: u64 in 0..tree.items.len()]
+        let _ = blood.resolve.resolve_items_at(tree, ids, none, "app/src.blood")?
+        "ok"
+    } catch { blood.Rejected { diags } => {
+        if diags.len() == 0 { return "rej:empty" }
+        let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+        "rej:${blood.code_name(diags[0].code)}:${words}"
+    }, blood.Unsupported { .. } => "unsup" }
+}
+
+/// A source program's check verdict: "accepted", or the first refusal's code and first word.
+priv fn sl_check(src: str, items: u64) -> str fails { blood.Unsupported } {
+    try {
+        let (d, env) = wf_source(src, [i.to_u32() for i in 0..items])?
+        check_draft(d, env)?
+        "accepted"
+    } catch {
+        blood.Rejected { diags } => {
+            if diags.len() == 0 { return "rej:empty" }
+            let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+            "${blood.code_name(diags[0].code)}:${words}"
+        }
+        blood.Unsupported { feature } => "unsupported ${feature.name()}"
+    }
+}
+
+/// Link a one-file package: "accepted", or the first fault's code name (totality runs here).
+priv fn sl_link(src: str) -> str fails { blood.Rejected, blood.Unsupported } {
+    try {
+        let _ = check_k2_link([], src, "app.entry")?
+        "accepted"
+    } catch {
+        blood.Rejected { diags } => {
+            if diags.len() == 0 { return "rej" }
+            let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+            "${blood.code_name(diags[0].code)}:${words}"
+        }
+        blood.Unsupported { feature } => "unsup:${blood.feature_name(feature)}"
+        blood.drive.CloseFault.Check { fault } => match fault.why {
+            .Rejected { diags } => {
+                if diags.len() == 0 { return "rej" }
+                let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+                "${blood.code_name(diags[0].code)}:${words}"
+            }
+            .Unsupported { gap, .. } => "unsup:${blood.feature_name(gap.feature)}",
+            .UnknownIntrinsic { op } => "unknown_intrinsic:${op}",
+            .MissingDef { .. } => "missing_def",
+            .NeedsCallee { .. } => "needs_callee",
+            .Malformed { .. } => "malformed",
+            .Cycle => "cycle",
+        },
+        blood.drive.CloseFault.Unsupported { gap, .. } => "unsup:${blood.feature_name(gap.feature)}",
+        blood.drive.CloseFault.InvalidBir { reason, .. } => "bir:${reason}",
+        blood.drive.CloseFault.BodyGap { reason, .. } => "bodygap:${reason}",
+        blood.drive.CloseFault.Malformed { item, .. } => "malformed:${item}",
+        blood.drive.CloseFault.ConstEval { item, .. } => "consteval:${item}",
+        blood.drive.CloseFault.SymbolCollision { symbol } => "collision:${symbol}",
+        blood.drive.CloseFault.MissingRuntime { missing } => "missingrt",
+        blood.drive.CloseFault.InvalidTarget { target } => "target:${target}",
+        blood.drive.CloseFault.EmptyTests => "emptytests",
+        _ => "fault"
+    }
+}
+
+/// `entry` of a one-file package, run in the eval VM.
+priv fn sl_run(source: str) -> u64 needs { std.os.Libc } fails { blood.drive.CloseFault, blood.drive.ManifestRefusal, blood.drive_core.StageUnknown, NotFound, blood.drive_core.IoFailed, blood.drive_core.Corrupt, blood.Unsupported, blood.Rejected, std.Malformed, blood.eval.Gap, blood.eval.Trap } {
+    check_k2_run([], source, "app.entry", 400000)?
+}
+
+test "slice patterns: a fixed-length arm resolves with two prefix patterns and no rest" {
+    let v = sl_load("namespace app;\nfn f(xs: Vec<u64>) -> u64 { match xs { [a, b] => a + b, _ => 0 } }\n")?
+    assert v.contains("slice2:none")
+}
+
+test "slice patterns: a rest arm resolves with the binder recorded" {
+    let v = sl_load("namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [a, ..rest] => a, _ => 0 } }\n")?
+    assert v.contains("slice1:bind:")
+}
+
+test "slice patterns: the empty arm resolves with no prefix and no rest" {
+    let v = sl_load("namespace app;\nfn f(xs: Vec<u64>) -> u64 { match xs { [] => 0, _ => 1 } }\n")?
+    assert v.contains("slice0:none")
+}
+
+test "slice patterns: a bare rest dot resolves as skip" {
+    let v = sl_load("namespace app;\nfn f(xs: Vec<u64>) -> u64 { match xs { [a, ..] => a, _ => 0 } }\n")?
+    assert v.contains("slice1:skip")
+}
+
+test "slice patterns: a rest arm binds inside a tuple arm" {
+    let v = sl_load("namespace app;\nfn f(xs: Vec<u64>) -> u64 { match (xs,) { ([a, ..r],) => a + r.len(), _ => 0 } }\n")?
+    assert v.contains("slice1:bind:")
+}
+
+test "slice patterns: a mid dot is refused" {
+    assert sl_reject("namespace app;\nfn f(xs: Vec<u64>) -> u64 { match xs { [a, .., b] => 1, _ => 0 } }\n").contains("no elements may follow")
+}
+
+test "slice patterns: elements after the rest are refused" {
+    assert sl_reject("namespace app;\nfn f(xs: Vec<u64>) -> u64 { match xs { [..rest, b] => 1, _ => 0 } }\n").contains("no elements may follow")
+}
+
+test "slice patterns: a bare dot alone is refused" {
+    assert sl_reject("namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [..] => 1, _ => 0 } }\n").contains("empty slice pattern")
+}
+
+test "slice patterns: a rest arm names the pending checker" {
+    let src = "namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [a, ..rest] => a, _ => 0 } }\nfn entry() -> u64 { f([1]) }\n"
+    assert sl_link(src)?.contains("slice_pattern_checker_pending")
+}
+
+test "slice patterns: a fixed-length Vec arm matches exactly two elements in the VM" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [a, b] => a + b, _ => 0 } }\nfn entry() -> u64 { f([1, 2]) * 10 + f([1]) + f([]) }\n"
+        assert sl_run(src)? == 30u64
+    }
+}
+
+test "slice patterns: the empty arm matches an empty Vec" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [] => 7, _ => 0 } }\nfn entry() -> u64 { f([]) * 10 + f([9]) }\n"
+        assert sl_run(src)? == 70u64
+    }
+}
+
+test "slice patterns: a two-element array is exhaustive with no wildcard and runs" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(p: [u64; 2]) -> u64 { match p { [a, b] => a + b } }\nfn entry() -> u64 { f([3, 4]) }\n"
+        assert sl_run(src)? == 7u64
+    }
+}
+
+test "slice patterns: a dynamic slice without a wildcard is not exhaustive" {
+    let src = "namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [a, b] => a + b } }\nfn entry() -> u64 { f([1, 2]) }\n"
+    assert sl_link(src)?.starts_with("non_exhaustive_match")
+}
+
+test "slice patterns: a wrong-length arm on a fixed array is unreachable" {
+    let src = "namespace app;\nfn f(p: [u64; 2]) -> u64 { match p { [a, b, c] => a + b + c, _ => 0 } }\nfn entry() -> u64 { f([1, 2]) }\n"
+    assert sl_link(src)?.starts_with("unreachable_match_arm")
+}
+
+test "slice patterns: a dynamic fixed-length pattern is refutable in a let" {
+    let src = "namespace app;\nfn f(xs: [u64]) -> u64 { let [a, b] = xs\n a + b }\nfn entry() -> u64 { f([1, 2]) }\n"
+    let v = sl_check(src, 1)?
+    assert v != "accepted"
+}
+
+test "slice patterns: an exact-length let on a fixed array is irrefutable and runs" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(p: [u64; 2]) -> u64 { let [a, b] = p\n a + b }\nfn entry() -> u64 { f([5, 6]) }\n"
+        assert sl_run(src)? == 11u64
+    }
+}
+
+test "slice patterns: a literal first element hits and misses in the VM" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [0, b] => b + 1, _ => 0 } }\nfn entry() -> u64 { f([0, 41]) * 10 + f([1, 41]) }\n"
+        assert sl_run(src)? == 420u64
+    }
+}
+
+test "slice patterns: a value test on the second element hits and misses in the VM" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [a, 0] => a + 1, _ => 0 } }\nfn entry() -> u64 { f([7, 0]) * 10 + f([7, 1]) }\n"
+        assert sl_run(src)? == 80u64
+    }
+}
+
+test "slice patterns: a guarded value-test arm runs and falls through on guard failure" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [u64]) -> u64 { match xs { [0, b] if b > 10 => b, _ => 0 } }\nfn entry() -> u64 { f([0, 11]) * 10 + f([0, 5]) }\n"
+        assert sl_run(src)? == 110u64
+    }
+}
+
+test "slice patterns: a nested slice element binds and runs in the VM" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [[u64]]) -> u64 { match xs { [a, [b, c]] => a.len + b + c, _ => 0 } }\nfn entry() -> u64 { f([[1, 9], [2, 3]]) }\n"
+        assert sl_run(src)? == 7u64
+    }
+}
+
+test "slice patterns: a nested slice as the only element runs in the VM" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [[u64]]) -> u64 { match xs { [[b, c]] => b * 10 + c, _ => 0 } }\nfn entry() -> u64 { f([[2, 3]]) }\n"
+        assert sl_run(src)? == 23u64
+    }
+}
+
+test "slice patterns: a nested slice first and a bound element second run in the VM" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [[u64]]) -> u64 { match xs { [[b, c], d] => b + c + d.len, _ => 0 } }\nfn entry() -> u64 { f([[2, 3], [4, 5]]) }\n"
+        assert sl_run(src)? == 7u64
+    }
+}
+
+test "slice patterns: a nested slice arm is not exhaustive without a catch-all" {
+    let src = "namespace app;\nfn f(xs: [[u64]]) -> u64 { match xs { [a, [b, c]] => a.len + b + c } }\nfn entry() -> u64 { f([[1], [2, 3]]) }\n"
+    assert sl_link(src)?.starts_with("non_exhaustive_match")
+}
+
+test "slice patterns: an i64 element value test hits in the VM" {
+    provide { std.os.Libc } {
+        // The matched payload bind is not consumed here; consuming it is the known VM-face
+        // pending gap shared with the second value-test arm (see the two-arm tests).
+        let src = "namespace app;\nfn f(xs: [i64]) -> u64 { match xs { [1, b] => 9, _ => 0 } }\nfn entry() -> u64 { f([1, 2]) }\n"
+        assert sl_run(src)? == 9u64
+    }
+}
+
+test "slice patterns: an i64 element value test keeps the match non-exhaustive" {
+    let src = "namespace app;\nfn f(xs: [i64]) -> u64 { match xs { [1, b] => 9 } }\nfn entry() -> u64 { f([1, 2]) }\n"
+    assert sl_link(src)?.starts_with("non_exhaustive_match")
+}
+
+test "slice patterns: a variant element value test binds its payload in the VM" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nenum Cmd { On(u64), Off }\nfn f(xs: [Cmd]) -> u64 { match xs { [Cmd.On(v)] => v, _ => 0 } }\nfn entry() -> u64 { f([Cmd.On(4)]) }\n"
+        assert sl_run(src)? == 4u64
+    }
+}
+
+test "slice patterns: an array-typed element binds in a two-element pattern and runs" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(xs: [[u64]]) -> u64 { match xs { [a, d] => a.len + d.len, _ => 0 } }\nfn entry() -> u64 { f([[2, 3], [4]]) }\n"
+        assert sl_run(src)? == 3u64
+    }
+}
+
+test "slice patterns: a nested slice with a wrong inner length is refutable in a let" {
+    let src = "namespace app;\nfn f(xs: [[u64]]) -> u64 { let [a, [b, c]] = xs\n a.len + b + c }\nfn entry() -> u64 { f([[1], [2]]) }\n"
+    let v = sl_check(src, 1)?
+    assert v != "accepted"
+}
+
+test "slice patterns: an array with a value-test arm needs a catch-all and gets one" {
+    provide { std.os.Libc } {
+        let src = "namespace app;\nfn f(p: [u64; 2]) -> u64 { match p { [0, b] => b, _ => 99 } }\nfn entry() -> u64 { f([0, 5]) * 10 + f([1, 5]) }\n"
+        assert sl_run(src)? == 149u64
+    }
+}
+
+test "slice patterns: value tests keep the array non-exhaustive without a catch-all" {
+    let src = "namespace app;\nfn f(p: [u64; 2]) -> u64 { match p { [0, b] => b } }\nfn entry() -> u64 { f([0, 1]) }\n"
+    assert sl_link(src)?.starts_with("non_exhaustive_match")
+}
+
+test "slice patterns: a value-test pattern is refutable in a let on a dynamic slice" {
+    let src = "namespace app;\nfn f(xs: [u64]) -> u64 { let [0, x] = xs\n x }\nfn entry() -> u64 { f([0, 1]) }\n"
+    let v = sl_check(src, 1)?
+    assert v != "accepted"
+}
+
+/// Run `entry` in the VM, stringifying any failure.
+priv fn sl_runtext(source: str) -> str needs { std.os.Libc } fails { blood.drive.ManifestRefusal, blood.drive_core.StageUnknown, NotFound, blood.drive_core.IoFailed, blood.drive_core.Corrupt, std.Malformed, blood.eval.Gap, blood.eval.Trap } {
+    try {
+        let v = check_k2_run([], source, "app.entry", 400000)?
+        "run:${v}"
+    } catch {
+        blood.drive.CloseFault.Check { fault } => match fault.why {
+            .Rejected { diags } => {
+                if diags.len() == 0 { return "rej" }
+                let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+                "rej:${blood.code_name(diags[0].code)}:${words}"
+            }
+            .Unsupported { gap, .. } => "unsup:${blood.feature_name(gap.feature)}",
+            .UnknownIntrinsic { op } => "unknown_intrinsic:${op}",
+            _ => "check",
+        },
+        blood.Rejected { diags } => {
+            if diags.len() == 0 { return "rej" }
+            let words = for a in diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+            "rej:${blood.code_name(diags[0].code)}:${words}"
+        }
+        blood.Unsupported { feature } => "unsup:${blood.feature_name(feature)}"
+        _ => "other",
+    }
+}

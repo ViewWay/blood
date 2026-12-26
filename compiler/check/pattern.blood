@@ -5,7 +5,12 @@ namespace blood.check;
 /// refuses them, and a `std.meta.Pat` a deriver builds with either is refused here.
 priv const PAT_GONE_MSG: str = "Blood has no slice or range patterns: test the length and index (`xs.len()`, `xs[i]`), or guard a range (`x if x >= a && x <= b`)"
 
-pub enum PatTestOp { Tag { tag: u64 }, Bits { bits: u64, ty: blood.TyId }, Text { value: str, ty: blood.TyId } }
+pub enum PatTestOp { Tag { tag: u64 }, Bits { bits: u64, ty: blood.TyId }, Text { value: str, ty: blood.TyId }, Range { lo: u64, hi: u64, ty: blood.TyId }, SliceLen { k: u64, ty: blood.TyId, elem: blood.TyId } }
+
+/// Slice patterns parse and resolve (`[a, b]`, `[a, ..rest]`, `[]`); the checker's length
+/// decision tree (len tests, element and view-`[T]` rest binds) is the B2 slice second half,
+/// so any slice pattern reaching check is refused here, naming what is missing.
+priv const PAT_SLICE_REST_MSG: str = "slice_pattern_checker_pending: fixed-length slice patterns (`[a, b]`, `[]`, `[_, _]`) are checked, but `..rest` waits for the cfg tail-slice step; use fixed-length arms, or close the match with a `_` arm for now"
 
 pub enum PatCond { Bits { bits: u64, ty: blood.TyId }, Text { value: str, ty: blood.TyId } }
 @derive(Copy)
@@ -48,7 +53,7 @@ pub fn pat_find_col(cols: Vec<PatColumn>, path: Vec<VStep>, exact: bool) -> Opti
 pub struct PatTest { place: PatPlace, op: PatTestOp }
 pub struct PatSlot { name: str, place: PatPlace, pres_local: Option<u32> = Option<u32>.None }
 pub struct PatRow { tests: Vec<PatTest>, slots: Vec<PatSlot> }
-pub struct PatPlan { normalized: Pat, rows: Vec<PatRow> }
+pub struct PatPlan { normalized: Pat, rows: Vec<PatRow>, value_tests: bool = false }
 
 pub fn pat_node(types: blood.Types, t: blood.TyId, at: blood.Site) -> blood.TyNode fails { blood.Unsupported } {
     if blood.Ordinal.index(t) >= types.nodes.len() { fail missing(at, blood.Construct.Malformed) }
@@ -383,6 +388,61 @@ priv fn pat_literal(env: Env, mut s: State, lit: std.meta.Literal, place: PatPla
     }
 }
 
+/// A `lo..hi` / `lo..=hi` arm over an integer scrutinee. The ends are converted to the
+/// scrutinee's type (so out-of-range ends fail as any literal would), the typed order is
+/// checked (`inverted_range`, and `empty_range` for `a..a`), and the arm normalizes to one
+/// inclusive raw-bits interval: the decision tree branches on two compares, and the
+/// usefulness engine reads `Ctor.IntRange` as a span of points.
+priv fn pat_range(env: Env, mut s: State, lo: std.meta.Literal, hi: std.meta.Literal, inclusive: bool, place: PatPlace, at: blood.Site) -> PatPlan fails { blood.Rejected, blood.Unsupported } {
+    let base_ty = pat_scalar_test_ty(env, mut s, place.t, at)?
+    let n = pat_node(s.b.g.types, base_ty, at)?
+    let blood.TyNode.Int { signed, bits: width } = n else { fail reject(at, blood.Code.TypeMismatch, [pat_type_arg(s.b.g.types, place.t)]) }
+    let mask = pat_range_mask(width.to_u64())
+    let lo_ty = literal(env, mut s, lo, Option.Some(base_ty), at)?
+    expect_same(env, s.b.g.types, base_ty, lo_ty, Rel.Read, at)?
+    let hi_ty = literal(env, mut s, hi, Option.Some(base_ty), at)?
+    expect_same(env, s.b.g.types, base_ty, hi_ty, Rel.Read, at)?
+    let lo_raw = literal_bits(lo, at)? & mask
+    let hi_raw = literal_bits(hi, at)? & mask
+    let ord = pat_range_ord(lo_raw, hi_raw, signed, mask)
+    if ord > 0 {
+        fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "inverted_range: a range pattern's low end is greater than its high end (`lo..hi` needs lo < hi, `lo..=hi` needs lo <= hi)" }])
+    }
+    let sign_bit = (mask >> 1) + 1
+    if !inclusive {
+        if ord == 0 {
+            fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "empty_range: this range matches no value (`a..a` is empty); write the point as a literal arm, or make it `a..=a`" }])
+        }
+        if (!signed && hi_raw == 0) || (signed && hi_raw == sign_bit) {
+            fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "empty_range: a half-open range ending at the type's lowest value matches nothing" }])
+        }
+    }
+    let hi_in = if inclusive { hi_raw } else { pat_range_dec(hi_raw) & mask }
+    PatPlan { normalized: Pat.Ctor { ctor: Ctor.IntRange { lo: lo_raw, hi: hi_in }, args: [] },
+        rows: [PatRow { tests: [PatTest { place: place.clone(), op: PatTestOp.Range { lo: lo_raw, hi: hi_in, ty: base_ty } }], slots: [] }] }
+}
+
+/// The type's bit mask (`width` low bits set).
+@overflow(wrap)
+priv fn pat_range_mask(width: u64) -> u64 {
+    if width >= 64 { std.u64.MAX } else { (1u64 << width) - 1 }
+}
+
+@overflow(wrap)
+priv fn pat_range_dec(raw: u64) -> u64 { raw - 1 }
+
+/// Two's-complement typed order of two raw same-width ends. Signed values order by sign
+/// first, then by raw bits (which order within one sign); unsigned values order by raw bits
+/// alone.
+priv fn pat_range_ord(a: u64, b: u64, signed: bool, mask: u64) -> i64 {
+    if !signed { return if a < b { -1 } else if a > b { 1 } else { 0 } }
+    let sign_bit = (mask >> 1) + 1
+    let sa = (a & sign_bit) != 0
+    let sb = (b & sign_bit) != 0
+    if sa != sb { return if sa { -1 } else { 1 } }
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
 priv fn pat_bare_nearest(written: str, variants: Vec<blood.SigVariant>) -> str {
     let low = std.text.lower(written)
     for v in variants {
@@ -475,7 +535,13 @@ pub fn pat_walk_cols(env: Env, mut s: State, p: std.meta.Pat, place: PatPlace, c
         std.meta.PatNode.Str { value } => pat_literal(env, mut s, std.meta.Literal.Str { value: value.clone() }, place, at)?
         std.meta.PatNode.Lit { lit } => pat_literal(env, mut s, lit, place, at)?
         std.meta.PatNode.Or { alts } => pat_or(env, mut s, alts, place, cols, at, next)?
-        std.meta.PatNode.Slice | std.meta.PatNode.Range => fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: PAT_GONE_MSG }])
+        std.meta.PatNode.Slice { prefix, rest } => {
+            if rest is Option.Some {
+                fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: PAT_SLICE_REST_MSG }])
+            }
+            pat_slice_fixed(env, mut s, prefix, place, cols, at, trail)?
+        }
+        std.meta.PatNode.Range { lo, hi, inclusive } => pat_range(env, mut s, lo, hi, inclusive, place, at)?
         std.meta.PatNode.Variant { ty: d, variant, fields } => {
             if d.id < env.d.refs.len() && env.d.refs[d.id] is blood.DefRef.Open { pat_bare_at(env, mut s, variant, fields, Option.Some(p.id.to_u32()), place, at, next)? }
             else { pat_nominal(env, mut s, target(env, d, at)?, Option.Some(variant.clone()), fields, place, at, next)? }
@@ -592,3 +658,52 @@ pub fn pat_downgrade_borrowed_linear_views(env: Env, mut s: State, plan: PatPlan
         }
     }
 }
+/// Fixed-length slice patterns (`[a, b]`, `[]`, `[_, _]`) over `[T]`, `[T; N]` and `Vec<T>`:
+/// the arm carries one length test (`len == k`), and the prefix's binders become slots reading
+/// the elements in place (`VStep.Index`, view-bound). `..rest` arms are refused until the cfg
+/// tail-slice step exists.
+priv fn pat_slice_fixed(env: Env, mut s: State, prefix: Vec<std.meta.Pat>, place: PatPlace, cols: Vec<PatColumn>, at: blood.Site, trail: PatTrail) -> PatPlan fails { blood.Rejected, blood.Unsupported } {
+    let peeled = pat_peel_views(s.b.g.types, place.t, at)?
+    let (elem, container): (blood.TyId, PatSliceContainer) = match pat_node(s.b.g.types, peeled, at)? {
+        blood.TyNode.Slice { elem } => (elem, PatSliceContainer.Slice)
+        blood.TyNode.Array { elem, len } => (elem, PatSliceContainer.Array { n: len.to_u64() })
+        blood.TyNode.Named { args, .. } => {
+            if args.len() != 1 { fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "slice patterns match a `[T]`, `[T; N]` or `Vec<T>`" }]) }
+            (args[0], PatSliceContainer.Vec)
+        }
+        _ => fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "slice patterns match a `[T]`, `[T; N]` or `Vec<T>`" }]),
+    }
+    let k = prefix.len()
+    let word = index_ty(mut s, at)?
+    let value_tests = for i: u64 in 0..k {
+        let p = prefix[i]
+        if env.d.pats[p.id] is std.meta.PatNode.Bind { .. } { break false }
+        if env.d.pats[p.id] is std.meta.PatNode.Wildcard { break false }
+        break true
+    } else { false }
+    let main_tests: Vec<PatTest> = [PatTest { place: place.clone(), op: PatTestOp.SliceLen { k, ty: word, elem } }]
+    let rows: Vec<PatRow> = [PatRow { tests: main_tests.clone(), slots: [] }]
+    let mut_rows: Vec<PatRow> = [PatRow { tests: main_tests.clone(), slots: [] }]
+    for i: u64 in 0..k {
+        let sub = prefix[i]
+        let step_at = v_lit(mut s, i, word, trail.origin)?
+        let elem_place = pat_place(place, VStep.Index { at: step_at, ty: elem }, elem)
+        let plan = pat_walk_cols(env, mut s, sub, elem_place, [], at, trail)?
+        let next: Vec<PatRow> = Vec.with_capacity<PatRow>(mut_rows.len() * plan.rows.len())
+        for base in mut_rows {
+            for crow in plan.rows {
+                let t2 = base.tests.clone()
+                t2.append_cloned(crow.tests)
+                let s2 = base.slots.clone()
+                s2.append_cloned(crow.slots)
+                next.push(PatRow { tests: move t2, slots: move s2 })
+            }
+        }
+        mut_rows = move next
+    }
+    PatPlan { normalized: Pat.Ctor { ctor: Ctor.Int { bits: k }, args: [] }, rows: move mut_rows, value_tests }
+}
+
+/// How the slice pattern's scrutinee stores its elements and length.
+@derive(Copy)
+priv enum PatSliceContainer { Slice, Array { n: u64 }, Vec }

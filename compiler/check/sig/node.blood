@@ -447,7 +447,7 @@ priv fn sn_node_with_wants(d: blood.Def, deps: blood.Sigs, mut types: blood.Type
             let (sig_state, cleanups) = sn_layer_steps_ix(d, deps, sig_params, steps, mut types, mut ix, mut values, mut wants)?
             blood.SigNode.Layer { services: out, self_ty, params: sig_params, needs, ambient_caps, routes, state: sig_state, fails: blood.check.sn_fails(d, deps, fails)?, cleanups }
         }
-        blood.DefKind.Trait { origin, type_params, ops, attr_owner, defaults, .. } => {
+        blood.DefKind.Trait { origin, type_params, ops, attr_owner, defaults, sealed, .. } => {
             if attr_owner is Option.Some(ao) && ao.id < d.refs.len() && d.refs[ao.id] is blood.DefRef.External { slot } && slot.to_u64() < deps.slot.len() {
                 let row = deps.slot[slot.to_u64()].to_u64()
                 if row >= deps.sig_count() { fail sig_gap(blood.Construct.UnsignedDep) }
@@ -461,7 +461,7 @@ priv fn sn_node_with_wants(d: blood.Def, deps: blood.Sigs, mut types: blood.Type
                 .Some(methods) => [m.op for m in methods.bodies]
                 .None => []
             }
-            blood.SigNode.Trait { origin: sn_origin(origin), ops: sn_ops_ix(d, deps, ops, false, true, mut types, mut ix, mut values, mut wants)?, defaults: ordinals }
+            blood.SigNode.Trait { origin: sn_origin(origin), ops: sn_ops_ix(d, deps, ops, false, true, mut types, mut ix, mut values, mut wants)?, defaults: ordinals, sealed }
         }
         blood.DefKind.Impl { type_params, target, args, self_type, ops, derive_site } => {
             sn_generics_ix(d, deps, type_params, mut types, mut ix, mut generics)?

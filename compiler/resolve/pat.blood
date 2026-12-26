@@ -152,6 +152,28 @@ pub fn pat_build_inner(mut c: Ctx, mut scope: Scope, pctx: PatCtx, p: blood.Surf
             let lit = pat_literal(spelling, span)?
             push_pat(mut c, std.meta.PatNode.Lit { lit })
         }
+        blood.SurfacePatKind.Range { lo, hi, inclusive } => {
+            let lo_lit = pat_range_bound(mut c, lo, span)?
+            let hi_lit = pat_range_bound(mut c, hi, span)?
+            push_pat(mut c, std.meta.PatNode.Range { lo: lo_lit, hi: hi_lit, inclusive })
+        }
+        blood.SurfacePatKind.Slice { prefix, rest } => {
+            let id = push_pat(mut c, std.meta.PatNode.Wildcard)
+            let items: Vec<std.meta.Pat> = Vec.with_capacity<std.meta.Pat>(prefix.len())
+            for p in prefix { items.push(pat_build(mut c, mut scope, nested, p)?) }
+            let rest_node: Option<std.meta.SliceRest> = Option<std.meta.SliceRest>.None
+            let has_rest = rest is Option.Some
+            if has_rest {
+                let name = rest ?? ""
+                if name.len() == 0u64 {
+                    rest_node = Option<std.meta.SliceRest>.Some(std.meta.SliceRest.Skip)
+                } else {
+                    rest_node = Option<std.meta.SliceRest>.Some(std.meta.SliceRest.Bind { name: pat_name(mut c, mut scope, pctx, name.clone(), span)? })
+                }
+            }
+            c.d.pats[id.id] = std.meta.PatNode.Slice { prefix: move items, rest: rest_node, suffix: [] }
+            id
+        }
         blood.SurfacePatKind.Name { path } => {
             let owned = path.clone()
             let id = push_pat(mut c, std.meta.PatNode.Wildcard)
@@ -361,6 +383,31 @@ priv fn pat_literal(spelling: str, at: blood.TextSpan) -> std.meta.Literal fails
         }
     }
     literal(spelling, at)?
+}
+
+/// One range-pattern end, decoded: integer literals are the supported form. A name is the
+/// `non_const_range_bound` refusal (constants folding for range ends waits for optional meta
+/// range ends), a float is `float_range_pattern`, a string or character `non_scalar_range`.
+priv fn pat_range_bound(mut c: Ctx, spelling: str, at: blood.TextSpan) -> std.meta.Literal fails { blood.Rejected, blood.Unsupported } {
+    if pat_range_end_name(spelling) {
+        fail word_reject(blood.Code.UnsupportedPattern, at, "non_const_range_bound: a range pattern's ends are integer literals; a named constant waits for range-end constants in the pattern language, and a runtime binding needs a guard (`x if x >= lo && x <= hi`)")
+    }
+    let lit = pat_literal(spelling, at)?
+    match lit {
+        std.meta.Literal.Int { .. } | std.meta.Literal.U8 { .. } | std.meta.Literal.U16 { .. } | std.meta.Literal.U32 { .. } | std.meta.Literal.U64 { .. } | std.meta.Literal.I8 { .. } | std.meta.Literal.I16 { .. } | std.meta.Literal.I32 { .. } | std.meta.Literal.I64 { .. } => lit
+        std.meta.Literal.F32 { .. } | std.meta.Literal.F64 { .. } | std.meta.Literal.Float { .. } =>
+            fail word_reject(blood.Code.UnsupportedPattern, at, "float_range_pattern: a range pattern's ends are integers; compare a float with a guard (`x if x >= a && x <= b`) instead")
+        std.meta.Literal.Str { .. } | std.meta.Literal.Char { .. } =>
+            fail word_reject(blood.Code.UnsupportedPattern, at, "non_scalar_range: a range pattern's ends are integers; strings and characters do not range")
+        _ => fail word_reject(blood.Code.UnsupportedPattern, at, "a range pattern's ends are integer literals"),
+    }
+}
+
+/// Whether a range-end spelling reads as a constant or binding name, not a numeric literal.
+priv fn pat_range_end_name(spelling: str) -> bool {
+    if spelling.len == 0u64 { return false }
+    let b = spelling.byte(0u64)
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 128
 }
 
 /// Read the nominal annotation of the resolved parameter of the enclosing function, method, layer

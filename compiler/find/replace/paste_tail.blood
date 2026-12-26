@@ -80,7 +80,8 @@ priv fn pat_tail_end(t: blood.Surface, pid: blood.SurfacePatId, whole: str) -> T
                 cur = alts[alts.len() - 1u64].index()
             }
             blood.SurfacePatKind.Wildcard | blood.SurfacePatKind.Tuple { .. }
-            | blood.SurfacePatKind.Splice { .. } | blood.SurfacePatKind.QuoteVariant { .. } => return TailEnd.IsOther
+            | blood.SurfacePatKind.Splice { .. } | blood.SurfacePatKind.QuoteVariant { .. }
+            | blood.SurfacePatKind.Range { .. } | blood.SurfacePatKind.Slice { .. } => return TailEnd.IsOther
         }
     }
     TailEnd.IsOther

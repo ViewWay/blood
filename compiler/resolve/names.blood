@@ -1003,7 +1003,7 @@ pub fn ty(mut c: Ctx, t: blood.SurfaceTyId) -> std.meta.Ty fails { blood.Rejecte
             }
         }
         blood.SurfaceTypeKind.Path { .. } => ty_path(mut c, idx, .Written)?
-        blood.SurfaceTypeKind.Tuple { .. } | blood.SurfaceTypeKind.Fn { .. } | blood.SurfaceTypeKind.Closure { .. } => ty_slow(mut c, idx, span)?
+        blood.SurfaceTypeKind.Tuple { .. } | blood.SurfaceTypeKind.Fn { .. } | blood.SurfaceTypeKind.Closure { .. } | blood.SurfaceTypeKind.StoredClosure { .. } => ty_slow(mut c, idx, span)?
     }
     push_ty(mut c, move node)
 }
@@ -1080,6 +1080,11 @@ priv fn ty_slow(mut c: Ctx, idx: u64, span: blood.TextSpan) -> std.meta.TyNode f
                 .None => std.meta.TyNode.Closure { ty: ct }
                 .Some(names) => std.meta.TyNode.ClosureFrom { ty: ct, from: closure_ceiling(span, siblings, names)? }
             }
+        }
+        blood.SurfaceTypeKind.StoredClosure { capture, .. } => if capture is Option.Some {
+            fail word_reject(blood.Code.UnsupportedType, span, "stored_closure_capture_unsupported: a stored closure's `from { T }` capture slot is not checked yet (A1 phase one); store `fn(T) -> R` values for now, or pass a capturing closure straight into its one call")
+        } else {
+            fail word_reject(blood.Code.UnsupportedType, span, "stored_closure_type_unsupported: `closure(T) -> R` parses but its checker is not built yet (A1 phase one); write `fn(T) -> R` for capture-free storage")
         }
         _ => std.meta.TyNode.Unit
     }

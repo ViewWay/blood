@@ -2140,3 +2140,51 @@ test "partially open impl pins known trait arguments for later leading-dot varia
         _ => ?
     }
 }
+
+/// b1-sealed: a trait signature carrying the seal, mirroring what `sig_of` builds for an
+/// `@sealed trait` definition.
+priv fn coh_trait_sealed_sig(a: u64, gens: u64) -> blood.Sig {
+    let s = fx_sig([], blood.SigNode.Trait { origin: blood.NominalOrigin { a, b: 2u64 }, ops: [], sealed: true })
+    s.generics = [blood.SigGeneric { bounds: [] } for _ in 0..gens]
+    s
+}
+
+/// `code:first-word` of an orphan-check outcome, so tests read the seal's greppable name.
+priv fn coh_verdict(res: Result<(), blood.Rejected>) -> str {
+    match res {
+        Result.Ok { .. } => "ok"
+        Result.Err(error) => {
+            if error.diags.len() == 0 { return "rejected" }
+            let words = for a in error.diags[0].args { if a.clone() is blood.DiagArg.Word { text } { break text.clone() } } else { "" }
+            "${blood.code_name(error.diags[0].code)}:${words}"
+        }
+    }
+}
+
+test "a sealed foreign trait refuses an impl with sealed_impl wherever the seal reads" {
+    let pkg_a = blood.PackageId.of_root("pkg/a")
+    let pkg_b = blood.PackageId.of_root("pkg/b")
+    let pkg_std = blood.PackageId.of_root("std")
+    let sealed_tr = coh_trait_sealed_sig(400u64, 0u64)
+    let open_tr = coh_trait_sig(401u64, 0u64)
+    let local = coh_struct_sig(402u64, 0u64)
+    let sigs = blood.Sigs.empty()
+    let _ = blood.Sigs.push_row(mut sigs, fx_hash(41), blood.DefSubject.Definition { hi: 4, lo: 1 }, sealed_tr, [])
+    let _ = blood.Sigs.push_row(mut sigs, fx_hash(42), blood.DefSubject.Definition { hi: 4, lo: 2 }, open_tr, [])
+    let _ = blood.Sigs.push_row(mut sigs, fx_hash(43), blood.DefSubject.Definition { hi: 4, lo: 3 }, local, [])
+    sigs.slot = [0u32, 1u32, 2u32]
+    let row_pkgs: Vec<blood.PackageId> = [pkg_a, pkg_a, pkg_b]
+
+    // pkg_b impls the sealed trait even for its own local type: the seal decides first.
+    let imp_sealed_local = coh_impl_sig([blood.TyNode.Named { slot: blood.SlotPath { slots: [2u16] }, args: [] }], 0u16, 0u64, [], 0u64)
+    let verdict = coh_verdict(try check_impl_orphan(sigs, imp_sealed_local, pkg_b, row_pkgs, pkg_std, blood.Site.Whole))
+    assert verdict.contains("sealed_impl")
+
+    // The trait's own package still impls it.
+    let imp_owner = coh_impl_sig([blood.TyNode.Int { signed: false, bits: 64u8 }], 0u16, 0u64, [], 0u64)
+    assert coh_code(try check_impl_orphan(sigs, imp_owner, pkg_a, row_pkgs, pkg_std, blood.Site.Whole)) == "ok"
+
+    // An unsealed foreign trait keeps the orphan rule alone: a local head is fine in pkg_b.
+    let imp_open_local = coh_impl_sig([blood.TyNode.Named { slot: blood.SlotPath { slots: [2u16] }, args: [] }], 1u16, 0u64, [], 0u64)
+    assert coh_code(try check_impl_orphan(sigs, imp_open_local, pkg_b, row_pkgs, pkg_std, blood.Site.Whole)) == "ok"
+}

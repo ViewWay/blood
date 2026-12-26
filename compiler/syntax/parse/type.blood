@@ -108,6 +108,30 @@ priv fn type_ceiling(mut c: ParseCursor) -> Option<Vec<str>> fails { Rejected } 
     }
 }
 
+/// A stored closure type's `from { cap }` after its result: the one capture-slot type the
+/// closure object holds. Braces always (for the same reason as `type_ceiling`); empty braces
+/// are the zero-capture spelling, and anything past one slot type is refused, not guessed.
+priv fn stored_closure_capture(mut c: ParseCursor, mut tree: Surface) -> Option<SurfaceTyId> fails { Rejected } {
+    if !(at_ctx(c, ContextWord.From) && next_kind(c) is Tok.Punct { p: Punct.LBrace }) { Option.None } else {
+        skip_token(mut c)
+        expect_punct(mut c, Punct.LBrace)?
+        if eat_punct(mut c, Punct.RBrace) { Option.None } else {
+            let cap = parse_type(mut c, mut tree)?
+            if !eat_punct(mut c, Punct.RBrace) { fail parse_gap(peek_lo(c), "a stored closure's `from` holds one capture-slot type, as in `from { Clock }`, or stays empty, as in `from { }`") }
+            Option.Some(cap)
+        }
+    }
+}
+
+/// A stored closure type carries no effect row yet: `needs`/`fails` wait for the A1 phase
+/// that gives the type its checker. Refused here so the written form never reaches resolve
+/// looking like an ordinary type's clauses.
+priv fn stored_closure_clause_refusal(c: ParseCursor) fails { Rejected } {
+    if at_ctx(c, ContextWord.Needs) || at_ctx(c, ContextWord.Fails) {
+        fail parse_gap(peek_lo(c), "a stored closure type takes no `needs` or `fails` row yet: effect rows wait for A1 phase two (stored_closure_effects_unsupported)")
+    }
+}
+
 @derive(Copy)
 priv enum LiteralU64Role { ArrayLength, TypeSize, ScopeMaxConcurrency }
 
@@ -337,6 +361,14 @@ priv fn parse_type_atom(mut c: ParseCursor, mut tree: Surface) -> SurfaceTyId fa
         SurfaceTypeKind.Any { ty: inner }
     } else if at_type_head(c, TypeHead.Simd) && next_kind(c) is Tok.Punct { p: Punct.Lt } {
         type_simd(mut c)?
+    } else if at_type_head(c, TypeHead.Closure) && next_kind(c) is Tok.Punct { p: Punct.LParen } {
+        skip_token(mut c)
+        expect_punct(mut c, Punct.LParen)?
+        let params = type_inputs(mut c, mut tree, Punct.RParen)?
+        let ret = type_ret(mut c, mut tree)?
+        let capture = stored_closure_capture(mut c, mut tree)?
+        stored_closure_clause_refusal(c)?
+        SurfaceTypeKind.StoredClosure { params, ret, capture }
     } else if at_type_head(c, TypeHead.Buf) && next_kind(c) is Tok.Punct { p: Punct.Lt } {
         skip_token(mut c)
         expect_punct(mut c, Punct.Lt)?;

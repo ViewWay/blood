@@ -353,6 +353,8 @@ priv fn service_own_hash(c: Ctx, it: blood.SurfaceItem) -> Option<blood.Hash> {
 }
 
 pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.SurfaceMemberId>, shareable: bool, default_layer: Option<blood.SurfaceTyId>) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
+    let (sealed, service_attrs) = split_sealed(it.attrs)?
+    let it = blood.SurfaceItem { attrs: service_attrs, ..it.clone() }
     let (service_mask, rest) = item_target_mask(c, it.attrs)?
     let attrs = if rest.len() == 0 { [] } else {
         let resolved = item_attrs(mut c, rest)?
@@ -414,7 +416,7 @@ pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.S
         },
         Option.None => Option.None,
     }
-    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, default_layer: resolved_default, defaults, attrs }
+    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, default_layer: resolved_default, defaults, attrs, sealed }
 }
 
 /// Bind the signatures first. A helper referenced by the first body cannot

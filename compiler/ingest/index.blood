@@ -45,6 +45,7 @@ priv fn ix_impl_type_key(s: blood.Surface, lex: str, generics: Vec<blood.Surface
         blood.SurfaceTypeKind.View { elem } => ImplTypeKey.View { elem: ix_impl_type_key(s, lex, generics, elem, depth + 1) }
         blood.SurfaceTypeKind.Splice { .. } => ImplTypeKey.Splice
         blood.SurfaceTypeKind.Any { .. } => ImplTypeKey.Unknown
+        blood.SurfaceTypeKind.StoredClosure { .. } => ImplTypeKey.Unknown
     }
 }
 

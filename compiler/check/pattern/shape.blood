@@ -475,7 +475,11 @@ priv fn pat_column_in(env: Env, mut s: State, t: blood.TyId, at: blood.Site, tra
             for i in 0..items.len() { args.push(pat_column_in(env, mut s, below(t, items[i], at)?, at, trail, pat_demands(patterns, .Tuple { arity: items.len() }, i), child_mode, mut row_memo)?) }
             ColTy.Tuple { args }
         }
-        blood.TyNode.Array { len, .. } if len != 0 => pat_untested_col(env, mut s, t, at, mut row_memo)?
+        // A slice's length domain is every count from 0 up (exhaustive only under a trailing
+        // `..rest`), and an array's is its one written length: a `[T; 2]` matched `[a, b]` is
+        // exhaustive with no wildcard.
+        blood.TyNode.Slice { .. } => ColTy.IntSpan { lo: 0, hi: std.u64.MAX }
+        blood.TyNode.Array { len, .. } => ColTy.IntSpan { lo: len.to_u64(), hi: len.to_u64() }
         blood.TyNode.Named { slot, args } => {
             let key = if slot.slots.len() == 0 { env.sigs.sig_count() } else { row_of(env, slot, at)? }
             if !pat_tested(patterns) {
@@ -630,4 +634,3 @@ priv fn pat_variant_names(env: Env, s: State, t: blood.TyId, at: blood.Site) -> 
         }
     } catch { blood.Unsupported { .. } => [] }
 }
-

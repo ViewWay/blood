@@ -33,6 +33,9 @@ priv fn pat_prefix(prefix: Vec<VStep>, path: Vec<VStep>) -> bool {
             let eq = match (prefix[i], path[i]) {
                 (VStep.Field { index: x, ty: t }, VStep.Field { index: y, ty: u }) => x == y && blood.Ordinal.index(t) == blood.Ordinal.index(u)
                 (VStep.UnionField { index: x, ty: t }, VStep.UnionField { index: y, ty: u }) => x == y && blood.Ordinal.index(t) == blood.Ordinal.index(u)
+                // Slice elements address by the index literal's expression and the element type:
+                // two arms indexing the same constant position of one slice read the same place.
+                (VStep.Index { at: x, ty: t }, VStep.Index { at: y, ty: u }) => x == y && blood.Ordinal.index(t) == blood.Ordinal.index(u)
                 (VStep.VariantField { variant: a, index: x, ty: t }, VStep.VariantField { variant: b, index: y, ty: u }) => a == b && x == y && blood.Ordinal.index(t) == blood.Ordinal.index(u)
                 _ => false
             }
@@ -163,6 +166,8 @@ priv fn pat_discr(probe: PatTest) -> Option<u64> {
     match probe.op {
         PatTestOp.Tag { tag } => .Some(tag)
         PatTestOp.Bits { bits, .. } => .Some(bits)
+        PatTestOp.Range { .. } => .None
+        PatTestOp.SliceLen { .. } => .None
         PatTestOp.Text => .None
     }
 }
@@ -186,6 +191,8 @@ priv fn pat_groups(rows: Vec<DecisionRow>, probe: PatTest) -> PatGroups {
         }
         let fresh = g.members.len()
         let k: u64 = match rows[i].tests[0].op {
+            PatTestOp.Range { .. } => { g.rest.push(i); continue }
+            PatTestOp.SliceLen { .. } => { g.rest.push(i); continue }
             PatTestOp.Text { value, .. } => match texts.get_cloned(value) {
                 .Some(k) => k
                 .None => {
@@ -288,6 +295,8 @@ priv fn pat_cond(env: Env, mut s: State, d: DecisionEnv, place: PatPlace, cmp: P
 priv fn pat_switches(s: State, probe: PatTest, g: PatGroups) -> bool {
     match probe.op {
         PatTestOp.Tag => true
+        PatTestOp.Range => false
+        PatTestOp.SliceLen => false
         PatTestOp.Bits => {
             let place_i = blood.Ordinal.index(probe.place.t)
             g.members.len() >= 2 && place_i < s.b.g.types.nodes.len() && s.b.g.types.nodes[place_i] is blood.TyNode.Int
@@ -508,9 +517,152 @@ priv fn pat_switch(
 priv fn pat_value_cond(op: PatTestOp, at: blood.Site) -> PatCond fails { blood.Unsupported } {
     match op {
         PatTestOp.Bits { bits, ty } => PatCond.Bits { bits, ty }
+        PatTestOp.Range { .. } => fail missing(at, blood.Construct.Malformed)
+        PatTestOp.SliceLen { .. } => fail missing(at, blood.Construct.Malformed)
         PatTestOp.Text { value, ty } => PatCond.Text { value: value.clone(), ty }
         PatTestOp.Tag => fail missing(at, blood.Construct.Malformed)
     }
+}
+
+/// Whether `row`'s first test is the very range `probe` states: same place, same inclusive
+/// raw-bits interval. Only such rows leave the probe's yes side (their test done); a row
+/// naming a different interval, a different test on the same place, or a different column
+/// stays to be probed again.
+priv fn pat_range_same(row: DecisionRow, probe: PatTest) -> bool {
+    if row.tests.len() == 0 { return false }
+    let t = row.tests[0]
+    match (t.op, probe.op) {
+        (PatTestOp.Range { lo: a, hi: b, ty: at }, PatTestOp.Range { lo: p, hi: q, ty: pt }) =>
+            a == p && b == q && blood.Ordinal.index(at) == blood.Ordinal.index(pt)
+            && pat_same_local(t.place.local, probe.place.local)
+            && t.place.path.len() == probe.place.path.len() && pat_prefix(probe.place.path, t.place.path)
+        _ => false,
+    }
+}
+
+/// One range probe, decided in arm order: the probe's interval branches once (`>= lo` and
+/// `<= hi`, two compares), its identical rows drop that test on the yes side, and every other
+/// row falls through to the no side to be probed again — so a later arm's different range or
+/// literal keeps its own test. Rows of other columns and catch-alls match either way.
+priv fn pat_range_branch(
+    env: Env,
+    mut s: State,
+    d: DecisionEnv,
+    tree_op: u64,
+    move rows: Vec<DecisionRow>,
+    probe: PatTest,
+    cases: Vec<PatCase>,
+    mut fuel: u64,
+) -> Option<PatGoOn> fails { blood.Rejected, blood.Unsupported } {
+    let inner = DecisionEnv { split: true, ..d.clone() }
+    let disjoint = pat_disjoint_consume_cases(cases, probe.place, d.columns, pat_rows_have_guard(rows))
+    let yes: Vec<DecisionRow> = Vec.new()
+    let no: Vec<DecisionRow> = Vec.new()
+    for i in 0..rows.len() {
+        if pat_range_same(rows[i], probe) { yes.push(pat_drop_head(rows[i])) }
+        else if !pat_at_test(rows[i], probe) { yes.push(rows[i].clone()); no.push(rows[i].clone()) }
+        else { no.push(rows[i].clone()) }
+    }
+    let boolean = ty(mut s, blood.TyNode.Bool, site(d.origin))?
+    let PatTestOp.Range { lo: rlo, hi: rhi, ty: rty } = probe.op else { fail missing(site(d.origin), blood.Construct.Malformed) }
+    let lhs = pat_read_as(env, mut s, d, probe.place, rty)?
+    let lo_v = v_lit(mut s, rlo, rty, d.origin)?
+    let ge = v_binary(env, mut s, std.meta.BinOp.Ge, lhs, lo_v, boolean, d.origin)?
+    let .Some((y1, n1)) = v_branch(env, mut s, ge, d.origin)? else { return .None }
+    s.b.enter(y1)?
+    let lhs2 = pat_read_as(env, mut s, d, probe.place, rty)?
+    let hi_v = v_lit(mut s, rhi, rty, d.origin)?
+    let le = v_binary(env, mut s, std.meta.BinOp.Le, lhs2, hi_v, boolean, d.origin)?
+    let .Some((y2, n2)) = v_branch(env, mut s, le, d.origin)? else { return .None }
+    s.b.enter(y2)?
+    pat_tree_rows_from(env, mut s, inner, tree_op, move yes, disjoint.clone(), mut fuel)?
+    s.b.at = .None
+    s.b.enter(n2)?
+    pat_tree_rows_from(env, mut s, inner, tree_op, no.clone(), disjoint.clone(), mut fuel)?
+    s.b.at = .None
+    s.b.enter(n1)?
+    pat_tree_rows_from(env, mut s, inner, tree_op, no, cases, mut fuel)?
+    s.b.at = .None
+    Option<PatGoOn>.None
+}
+
+/// The range probe's first compare: the place read at its compare type, then `>= lo`. The
+/// `<= hi` side branches in `pat_range_branch` (two compares, no new opcode).
+priv fn pat_range_cond(env: Env, mut s: State, d: DecisionEnv, place: PatPlace, op: PatTestOp) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    let PatTestOp.Range { lo: rlo, ty: rty, .. } = op else { fail missing(site(d.origin), blood.Construct.Malformed) }
+    let boolean = ty(mut s, blood.TyNode.Bool, site(d.origin))?
+    let lhs = pat_read_as(env, mut s, d, place, rty)?
+    let lo_v = v_lit(mut s, rlo, rty, d.origin)?
+    v_binary(env, mut s, std.meta.BinOp.Ge, lhs, lo_v, boolean, d.origin)?
+}
+
+
+/// Whether `row`'s first test is the very length test `probe` states: same place, same `k`.
+/// Only such rows leave the probe's yes side; every other row stays to be probed again.
+priv fn pat_slice_same(row: DecisionRow, probe: PatTest) -> bool {
+    if row.tests.len() == 0 { return false }
+    let t = row.tests[0]
+    match (t.op, probe.op) {
+        (PatTestOp.SliceLen { k: a, ty: at, .. }, PatTestOp.SliceLen { k: p, ty: pt, .. }) =>
+            a == p && blood.Ordinal.index(at) == blood.Ordinal.index(pt)
+            && pat_same_local(t.place.local, probe.place.local)
+            && t.place.path.len() == probe.place.path.len() && pat_prefix(probe.place.path, t.place.path)
+        _ => false,
+    }
+}
+
+/// The scrutinee's element count, read where the decision sits: `slice_len` over a `[T]`
+/// (or a `Vec` projected to its items), the written length for `[T; N]`.
+priv fn pat_slice_len_value(env: Env, mut s: State, d: DecisionEnv, place: PatPlace) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    let word = ty(mut s, blood.TyNode.Int { signed: false, bits: 64 }, site(d.origin))?
+    let on = pat_read_place(mut s, d, place)
+    let vt = v_ty(s, on)
+    match s.b.g.types.nodes[blood.Ordinal.index(vt)] {
+        blood.TyNode.Slice { .. } => v_intrinsic_vals(env, mut s, "slice_len", [on], [], word, d.origin)?
+        blood.TyNode.Array { len, .. } => v_lit(mut s, len.to_u64(), word, d.origin)?
+        _ => {
+            let items = vec_items(env, mut s, on, d.origin)?
+            v_intrinsic_vals(env, mut s, "slice_len", [items.buffer], [], word, d.origin)?
+        }
+    }
+}
+
+/// One length probe, decided in arm order: `len == k` branches once, the identical rows drop
+/// that test on the yes side (their element slots are rewritten to read the elements in
+/// place), and every other row falls through to the no side to be probed again. Rows of other
+/// columns and catch-alls match either way.
+priv fn pat_slice_branch(
+    env: Env,
+    mut s: State,
+    d: DecisionEnv,
+    tree_op: u64,
+    move rows: Vec<DecisionRow>,
+    probe: PatTest,
+    cases: Vec<PatCase>,
+    mut fuel: u64,
+) -> Option<PatGoOn> fails { blood.Rejected, blood.Unsupported } {
+    let inner = DecisionEnv { split: true, ..d.clone() }
+    let disjoint = pat_disjoint_consume_cases(cases, probe.place, d.columns, pat_rows_have_guard(rows))
+    let PatTestOp.SliceLen { k, ty: word, elem } = probe.op else { fail missing(site(d.origin), blood.Construct.Malformed) }
+    let boolean = ty(mut s, blood.TyNode.Bool, site(d.origin))?
+    let len_v = pat_slice_len_value(env, mut s, d, probe.place)?
+    let k_v = v_lit(mut s, k, word, d.origin)?
+    let eq = v_binary(env, mut s, std.meta.BinOp.Eq, len_v, k_v, boolean, d.origin)?
+    let .Some((y, n)) = v_branch(env, mut s, eq, d.origin)? else { return .None }
+    let yes: Vec<DecisionRow> = Vec.new()
+    let no: Vec<DecisionRow> = Vec.new()
+    for i in 0..rows.len() {
+        if pat_slice_same(rows[i], probe) { yes.push(pat_drop_head(rows[i])) }
+        else if !pat_at_test(rows[i], probe) { yes.push(rows[i].clone()); no.push(rows[i].clone()) }
+        else { no.push(rows[i].clone()) }
+    }
+    s.b.enter(y)?
+    pat_tree_rows_from(env, mut s, inner, tree_op, move yes, disjoint.clone(), mut fuel)?
+    s.b.at = .None
+    s.b.enter(n)?
+    pat_tree_rows_from(env, mut s, inner, tree_op, no, cases, mut fuel)?
+    s.b.at = .None
+    Option<PatGoOn>.None
 }
 
 /// A compare per value `g` holds, each written where the one before fails: a value that holds
@@ -591,6 +743,7 @@ priv fn pat_tree_rows_from(
     loop {
         if fuel == 0 { fail gap(site(d.origin), blood.Feature.Budget) }
         fuel -= 1
+        fuel -= 1
         if s.b.is_dead() { return }
         if from >= todo.len() {
             v_at(mut s, d.origin.id.to_u32())
@@ -616,6 +769,25 @@ priv fn pat_tree_rows_from(
             from = 0
         }
         let probe = todo[0].tests[0].clone()
+        let pidx = if probe.place.path.len() > 0u64 { match probe.place.path[0] { VStep.Index { at, .. } => at.to_u64(), _ => 999999u64 } } else { 999999u64 }
+        if probe.op is PatTestOp.Range {
+            let next = pat_range_branch(env, mut s, here, tree_op, move todo, probe, reads, mut fuel)?
+            let go = match move next { Option.Some { value } => value, Option.None => return }
+            let PatGoOn { rows: left, cases: carried } = move go
+            todo = move left
+            reads = move carried
+            here.split = true
+            continue
+        }
+        if probe.op is PatTestOp.SliceLen {
+            let next = pat_slice_branch(env, mut s, here, tree_op, move todo, probe, reads, mut fuel)?
+            let go = match move next { Option.Some { value } => value, Option.None => return }
+            let PatGoOn { rows: left, cases: carried } = move go
+            todo = move left
+            reads = move carried
+            here.split = true
+            continue
+        }
         let g = pat_groups(todo, probe)
         let next = if pat_switches(s, probe, g) {
             pat_switch(env, mut s, here, tree_op, move todo, g, probe, reads, mut fuel)?

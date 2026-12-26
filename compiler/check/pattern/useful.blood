@@ -23,6 +23,9 @@ pub enum Ctor {
     Unit,
     Bool { value: bool },
     Int { bits: u64 },
+    /// One raw-bits interval `lo..=hi` of an integer range pattern: the usefulness engine
+    /// reads it as the span of points it covers.
+    IntRange { lo: u64, hi: u64 },
     Bytes { text: str },
     Tuple { arity: u64 },
     Struct { id: u64 },
@@ -219,13 +222,24 @@ priv fn useful_row(covered: Vec<MatchRow>, scrutinee: ColTy, scrutinees: Vec<Col
     } else if st.span_active {
         let ColTy.IntSpan { lo, hi } = scrutinee else { return false }
         match row.head {
-            MatchHead.Ctor { ctor: Ctor.Int { bits }, .. } => bits >= lo && bits <= hi && !st.seen_span.contains(bits),
+            MatchHead.Ctor { ctor: Ctor.Int { bits }, .. } => {
+                if bits < lo || bits > hi { false }
+                else if st.seen_span.contains(bits) { false }
+                else { pat_span_gap(covered, bits, bits) is Option.Some }
+            }
+            MatchHead.Ctor { ctor: Ctor.IntRange { lo: qlo, hi: qhi }, .. } => {
+                let a = if qlo < lo { lo } else { qlo }
+                let b = if qhi > hi { hi } else { qhi }
+                if a > b { false } else { pat_span_gap(covered, a, b) is Option.Some }
+            }
             MatchHead.Ctor { .. } => false,
             MatchHead.Wild => {
+                if pat_span_gap(covered, lo, hi) is Option.None { false } else {
                 let k = st.seen_span.len()
                 if st.fuel == 0 || k == 0 || (k - 1) < (hi - lo) { true }
                 else if st.fuel >= k { st.fuel -= k; false }
                 else { st.fuel = 0; true }
+                }
             }
         }
     } else if st.open_active {
@@ -264,7 +278,7 @@ priv fn useful_eval_arms(arms: Vec<Arm>, scrutinee: ColTy, init_fuel: u64, force
     let dead: Vec<u64> = Vec.new()
     let scrutinees: Vec<ColTy> = [scrutinee.clone()]
     let want_enum: bool = scrutinee is ColTy.Enum { variants, .. } && variants.len() > 0 && (force_enum || (n >= 4 && variants.len() <= 4 * n))
-    let span_active: bool = scrutinee is ColTy.IntSpan { lo, hi } && n >= 4 && lo <= hi
+    let span_active: bool = scrutinee is ColTy.IntSpan { lo, hi } && n >= 2 && lo <= hi
     let open_active: bool = n >= 8 && scrutinee is ColTy.Open
     let st = UsefulState {
         wild_seen: false,
@@ -650,12 +664,32 @@ priv fn useful_head(covered: Vec<MatchRow>, query: MatchRow, tys: Vec<ColTy>, mu
 /// overflow-free as `k - 1 == hi - lo` for `k > 0`.
 priv fn useful_int_span(covered: Vec<MatchRow>, query: MatchRow, lo: u64, hi: u64, tail_tys: Vec<ColTy>, mut fuel: u64) -> bool {
     if lo > hi { return false }
+    // A covered wildcard row covers the whole span: every query in this column is fully
+    // covered, so only the query's tail can still be useful (against the wild rows' tails).
+    let has_wild = false
+    let wild_tails: Vec<Vec<Pat>> = []
+    for i in 0..covered.len() {
+        if covered[i].head is MatchHead.Wild { has_wild = true; wild_tails.push(covered[i].tail.clone()) }
+    }
+    if has_wild {
+        return useful_in(wild_tails, query.tail, tail_tys, mut fuel)
+    }
     match query.head {
+        MatchHead.Ctor { ctor: Ctor.IntRange { lo: qlo, hi: qhi }, args: _ } => {
+            let a = if qlo < lo { lo } else { qlo }
+            let b = if qhi > hi { hi } else { qhi }
+            if a > b { return false }
+            match pat_span_gap(covered, a, b) {
+                .Some(w) => useful_in(specialize(covered, Ctor.Int { bits: w }, 0), query.tail, tail_tys, mut fuel)
+                .None => false
+            }
+        }
         MatchHead.Ctor { ctor, args: _ } => match ctor {
             Ctor.Int { bits } => {
                 if bits < lo || bits > hi {
                     false
                 } else {
+                    if pat_span_gap(covered, bits, bits) is Option.None { return false }
                     let spec: Vec<Vec<Pat>> = specialize(covered, ctor, 0)
                     useful_in(spec, query.tail, tail_tys, mut fuel)
                 }
@@ -663,6 +697,7 @@ priv fn useful_int_span(covered: Vec<MatchRow>, query: MatchRow, lo: u64, hi: u6
             _ => false,
         },
         MatchHead.Wild => {
+            if pat_span_gap(covered, lo, hi) is Option.None { return false }
             let nc = covered.len()
             if fuel == 0 || nc == 0 || (nc - 1) < (hi - lo) {
                 return useful_in(default_rows(covered), query.tail, tail_tys, mut fuel)
@@ -689,6 +724,50 @@ priv fn useful_int_span(covered: Vec<MatchRow>, query: MatchRow, lo: u64, hi: u6
             }
         },
     }
+}
+
+/// The first value in `lo..=hi` no covered row reaches: one covered interval per in-domain
+/// `Ctor.Int` point and `Ctor.IntRange` span, swept ascending. `None` when the query's whole
+/// span is covered, so the row or probe is dead.
+priv fn pat_span_gap(covered: Vec<MatchRow>, lo: u64, hi: u64) -> Option<u64> {
+    let ivs: Vec<(u64, u64)> = []
+    for i in 0..covered.len() {
+        match covered[i].head {
+            MatchHead.Ctor { ctor: Ctor.Int { bits }, args } if args.len() == 0 => if bits >= lo && bits <= hi { ivs.push((bits, bits)) }
+            MatchHead.Ctor { ctor: Ctor.IntRange { lo: a, hi: b }, args } if args.len() == 0 => {
+                let ca = if a < lo { lo } else { a }
+                let cb = if b > hi { hi } else { b }
+                if ca <= cb { ivs.push((ca, cb)) }
+            }
+            _ => (),
+        }
+    }
+    // The intervals ascending by start: a hand-rolled insertion, so the sweep below is one pass.
+    let sorted: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(ivs.len())
+    for iv in ivs {
+        let (a, b) = iv
+        let at = sorted.len()
+        loop (k: u64 = 0) {
+            if k >= sorted.len() { break k }
+            let (sa, _) = sorted[k]
+            if sa > a { break k } else { continue(k + 1) }
+        }
+        let mut2: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(sorted.len() + 1)
+        for j in 0..at { mut2.push(sorted[j]) }
+        mut2.push(iv)
+        for j in at..sorted.len() { mut2.push(sorted[j]) }
+        sorted = move mut2
+    }
+    let cursor = lo
+    for k in 0..sorted.len() {
+        let (a, b) = sorted[k]
+        if a > cursor { return Option<u64>.Some(cursor) }
+        if b >= cursor {
+            if b >= hi { return Option<u64>.None }
+            cursor = b + 1
+        }
+    }
+    if cursor > hi { Option<u64>.None } else { Option<u64>.Some(cursor) }
 }
 
 priv fn present(covered: Vec<MatchRow>, want: Ctor) -> bool {

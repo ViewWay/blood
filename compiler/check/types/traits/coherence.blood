@@ -227,6 +227,22 @@ pub fn check_impl_orphan(sigs: blood.Sigs, own: blood.Sig, own_pkg: blood.Packag
             blood.DiagArg.Word { text: "impl's trait names no signature row, so its owning package is unknown" },
         ])
     }
+    // b1-sealed: an `@sealed` trait accepts `impl`s only inside its declaring package, whatever
+    // the orphan rule would say about the head. A foreign trait row carrying the seal is refused
+    // before the ownership analysis, naming the seal so the text stays greppable.
+    if !trait_local {
+        let .Some(seal_row) = blood.row_at(sigs, target) else { return }
+        match sigs.sig_view(seal_row.to_u64()).node {
+            blood.SigNode.Trait { sealed: trait_sealed, .. } => if trait_sealed {
+                fail reject(at, blood.Code.OrphanImpl, [
+                    blood.DiagArg.Def { slot: target.clone() },
+                    blood.DiagArg.Ty { ty: blood.detach_ty(own.types, self_ty) },
+                    blood.DiagArg.Word { text: "sealed_impl: this trait is `@sealed`: only its declaring package can write `impl` for it; write the impl inside that package, or ask its author to lift the seal" },
+                ])
+            }
+            _ => ()
+        }
+    }
     if trait_local { return }
     match impl_head_owner(sigs, own.types, self_ty, own_pkg, row_pkgs, std_pkg) {
         ImplHeadOwner.Pkg { id } => if id == own_pkg { return }
@@ -590,4 +606,3 @@ pub fn check_impl_coherence(sigs: blood.Sigs, own: blood.Sig, own_subject: Optio
     check_impl_orphan(sigs, own, own_pkg, row_pkgs, std_pkg, at)?
     check_impl_overlap(sigs, own, own_subject, at)?
 }
-

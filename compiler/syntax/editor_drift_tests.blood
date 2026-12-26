@@ -390,7 +390,7 @@ test "editor drift: canonical keywords appear in editors and site without retire
         assert punct_tokens.len() > 0u64
         // Contextual TypeHead builtins parsed as identifiers in Tree-sitter and highlighted as
         // types rather than keywords across highlights.scm, TextMate scalar-type, and site RULES.
-        let type_head_builtins: Vec<str> = ["buf", "simd"]
+        let type_head_builtins: Vec<str> = ["buf", "simd", "closure"]
         // Tokens still declared in parse/token/kinds.blood but intentionally omitted from editor
         // keyword rules:
         //   - "_": wildcard pattern token (matched as an identifier in Tree-sitter).

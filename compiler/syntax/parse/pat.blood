@@ -2,6 +2,43 @@ namespace blood;
 
 priv const PAT_SLICE_MSG: str = "Blood has no slice patterns (`[a, ..rest]`): use an if check with len()/indexing"
 priv const PAT_RANGE_MSG: str = "Blood has no range patterns (`a..b`, `a..=b`): use an if guard: x if x >= a && x <= b"
+/// An open-ended range (`..=9`, `9..`) has no written opposite end, and the meta range node
+/// carries two literals: refuse until the ends are optional there.
+priv const PAT_RANGE_OPEN_MSG: str = "a range pattern writes both ends (`a..b` or `a..=b`); an open-ended range (`..=9`, `9..`) is not supported yet"
+
+/// Whether `spelling` ends a range pattern as a name: resolve names it `non_const_range_bound`
+/// (constant folding for range ends waits for meta range-end support).
+priv fn pat_range_name(spelling: str) -> bool {
+    if spelling.len == 0u64 { return false }
+    let b = spelling.byte(0u64)
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 128
+}
+
+/// After one range end was read: consume `..` (`inclusive` when `..=` follows), then the other
+/// end as a number (optional `-`), character, string, or name.
+priv fn pat_range_tail(mut c: ParseCursor, move lo: str, first_inclusive: bool) -> SurfacePatKind fails { Rejected } {
+    skip_token(mut c)
+    let inclusive = first_inclusive
+    if eat_punct(mut c, Punct.Assign) { inclusive = true }
+    let hi = peek_kind(c)
+    let sign = if at_punct(c, Punct.Minus) { "-" } else { "" }
+    if sign != "" { skip_token(mut c) }
+    if !(hi is Tok.Number || hi is Tok.Char || hi is Tok.Quoted || hi is Tok.Word) {
+        fail parse_gap(peek_lo(c), PAT_RANGE_OPEN_MSG)
+    }
+    let text = match hi { Tok.Keyword { k } => Tokens.spelling(k), _ => c.tokens[c.pos].text.clone() }
+    if text.len == 0u64 { fail parse_gap(peek_lo(c), PAT_RANGE_OPEN_MSG) }
+    skip_token(mut c)
+    SurfacePatKind.Range { lo, hi: "$sign$text", inclusive }
+}
+
+/// The range opener after a first end: `..`, inclusive when `..=` follows. Another punct
+/// leaves the pattern alone.
+priv fn pat_range_follows(mut c: ParseCursor) -> Option<bool> {
+    if !at_punct(c, Punct.Range) { return Option<bool>.None }
+    let inclusive = next_kind(c) is Tok.Punct { p: Punct.Assign }
+    Option<bool>.Some(inclusive)
+}
 /// How to change a matched value, for both refusals of `mut`: in a pattern and before an expression.
 priv const MATCH_IN_PLACE: str = "`match` and `is` can't change what they look at: assign a new value, as in `c.state = .Some(n + 1)`, or take it out with `match move` and put one back in every arm"
 priv const PAT_MUT_BINDING_MSG: str = "pattern bindings cannot be marked `mut`: leave it out, or write `for x in mut xs` to change a loop's elements. $MATCH_IN_PLACE"
@@ -30,17 +67,32 @@ priv fn pat_one(mut c: ParseCursor, mut tree: Surface, braces: bool) -> SurfaceP
             }
         }
     } else if at_punct(c, Punct.LBracket) {
-        fail parse_gap_span(peek_span(c), Code.Syntax, PAT_SLICE_MSG)
+        skip_token(mut c)
+        let prefix: Vec<SurfacePatId> = Vec.new()
+        let rest: Option<str> = Option<str>.None
+        while !eat_punct(mut c, Punct.RBracket) {
+            if rest is Option.Some { fail parse_gap(peek_lo(c), "a slice pattern's `..` binds the remaining elements: no elements may follow it") }
+            if at_punct(c, Punct.Range) {
+                if prefix.len() == 0u64 && next_kind(c) is Tok.Punct { p: Punct.RBracket } { fail parse_gap(peek_lo(c), "an empty slice pattern is written `[]`; a bare `..` matches nothing on its own") }
+                skip_token(mut c)
+                let name = if peek_kind(c) is Tok.Word { parse_pat_name_path(mut c, WordPosition.Name)? } else { "" }
+                rest = Option<str>.Some(name)
+                parse_sep(mut c, Punct.RBracket, "pattern separator")?
+                continue
+            }
+            prefix.push(parse_pat(mut c, mut tree)?); parse_sep(mut c, Punct.RBracket, "pattern separator")?
+        }
+        SurfacePatKind.Slice { prefix, rest }
     } else if eat_punct(mut c, Punct.Minus) {
         if !(peek_kind(c) is Tok.Number) { fail parse_gap(peek_lo(c), "expected number after -") }
         let lo: str = "-${take_token(mut c).text}"
-        refuse_pat_range(c)?
-        SurfacePatKind.Lit { spelling: lo }
+        if pat_range_follows(mut c) is Option.Some(inclusive) { pat_range_tail(mut c, lo, inclusive)? }
+        else { SurfacePatKind.Lit { spelling: lo } }
     } else if c.quote_depth > 0 && at_punct(c, Punct.Dollar) { pat_quote(mut c, mut tree, braces)? }
     else if tok_kind is Tok.Number || tok_kind is Tok.Char || tok_kind is Tok.Quoted || (tok_kind is Tok.Keyword { k: Keyword.True | Keyword.False }) {
         let spelling: str = match tok_kind { Tok.Keyword { k } => Tokens.spelling(k), _ => c.tokens[c.pos].text.clone() }; skip_token(mut c)
-        if tok_kind is Tok.Number || tok_kind is Tok.Char { refuse_pat_range(c)? }
-        SurfacePatKind.Lit { spelling }
+        if pat_range_follows(mut c) is Option.Some(inclusive) { pat_range_tail(mut c, spelling, inclusive)? }
+        else { SurfacePatKind.Lit { spelling } }
     } else {
         let implicit = eat_punct(mut c, Punct.Dot)
         let start_pos = c.pos
@@ -55,16 +107,15 @@ priv fn pat_one(mut c: ParseCursor, mut tree: Surface, braces: bool) -> SurfaceP
             pat_positional_list(mut c, mut tree, mut fields)?
             SurfacePatKind.Variant { path: full, fields, rest: false, braced: false }
         } else if implicit || dotted { SurfacePatKind.Variant { path: full, fields, rest: false, braced: false } }
+        else if pat_range_follows(mut c) is Option.Some(inclusive) {
+            if fields.len() != 0 { fail parse_gap(peek_lo(c), "a range pattern's ends are literals or constant names, not a variant") }
+            pat_range_tail(mut c, full, inclusive)?
+        }
         else { SurfacePatKind.Name { path: full } }
     }
     pat_node(mut tree, parsed_span(c, tok_lo), move kind)
 }
 
-/// A `..` or `..=` right after a pattern's literal would open a range pattern, which Blood
-/// does not have: refuse it at the operator.
-priv fn refuse_pat_range(c: ParseCursor) fails { Rejected } {
-    if at_punct(c, Punct.Range) { fail parse_gap_span(peek_span(c), Code.Syntax, PAT_RANGE_MSG) }
-}
 
 /// A dotted pattern path continues only at a `.` immediately adjacent to the previous token, so
 /// whitespace or a line break before a leading-dot variant (`.None`, `.Equal`) leaves it to start

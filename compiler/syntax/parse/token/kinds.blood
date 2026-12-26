@@ -54,6 +54,9 @@ pub enum TypeHead {
     /// field named `dyn` keeps working. Resolve refuses it until trait objects have a runtime;
     /// the legacy `any Shape` spelling is gone, so `any` is an ordinary word everywhere.
     @blood.Tokens(spell: "dyn") Dyn
+    /// `closure(T) -> R from { cap }`: a stored closure type. A type head only in type
+    /// position, so an identifier named `closure` keeps working elsewhere.
+    @blood.Tokens(spell: "closure") Closure
     @blood.Tokens(spell: "buf") Buf
     @blood.Tokens(spell: "simd") Simd
     @blood.Tokens(spell: "String") String

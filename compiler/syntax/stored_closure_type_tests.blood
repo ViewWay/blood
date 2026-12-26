@@ -1,0 +1,67 @@
+namespace blood;
+
+// Stored closure type syntax (`closure(T) -> R from { cap }`, A1 phase one): parse keeps the
+// written shape, and resolve refuses every stored closure type before any backend sees it.
+// Parse-level cases run against `type_fixture`; resolve-level cases against the shared
+// `blood.resolve.expr_fixture`, asserting the dedicated fail-closed diagnostic names.
+
+/// Refuse one type snippet with a single `Code.Syntax` diagnostic at byte offset `at`.
+priv fn stored_type_refusal(src: str, at: u32) -> bool {
+    try { let _ = type_fixture(src)?; false } catch { Rejected { diags } => diags.len() == 1 && diags[0].code is Code.Syntax && parse_offset(diags[0]) == at }
+}
+
+/// Resolve one `let`-annotated snippet and report whether it is refused with exactly one
+/// `UnsupportedType` diagnostic whose text carries the fail-closed name `name`.
+priv fn stored_resolve_refusal(src: str, name: str) -> bool {
+    try { let _ = blood.resolve.expr_fixture(src, [])?; false } catch { Rejected { diags } => diags.len() == 1 && diags[0].code is Code.UnsupportedType && match diags[0].args[0] { DiagArg.Word { text } => text.contains(name), _ => false }, Unsupported { .. } => false }
+}
+
+test "a stored closure type parses parameters result and no capture" {
+    let t = type_fixture("closure(u64) -> u64")?
+    assert t.types.len() == 3;
+    assert match t.types[2].kind { SurfaceTypeKind.StoredClosure { params, ret, capture } => params.len() == 1 && params[0].binder is Binder.View && params[0].ty.index() == 0 && match ret { Option.Some(r) => r.index() == 1, _ => false } && capture is Option.None, _ => false };
+    assert t.types[2].span.lo == 0 && t.types[2].span.hi == 19
+}
+
+test "a stored closure type keeps the empty from clause in its span" {
+    let t = type_fixture("closure(T) -> R from { }")?
+    assert match t.types[2].kind { SurfaceTypeKind.StoredClosure { capture, .. } => capture is Option.None, _ => false };
+    assert t.types[2].span.lo == 0 && t.types[2].span.hi == 24
+}
+
+test "a stored closure type parses its one capture slot type" {
+    let t = type_fixture("closure(u64) -> u64 from { Clock }")?
+    assert t.types.len() == 4;
+    assert match t.types[3].kind { SurfaceTypeKind.StoredClosure { capture, .. } => match capture { Option.Some(c) => c.index() == 2, _ => false }, _ => false };
+    assert match t.types[2].kind { SurfaceTypeKind.Path { name, args } => name == "Clock" && args.len() == 0, _ => false };
+    assert t.types[2].span.lo == 27 && t.types[2].span.hi == 32
+}
+
+test "a stored closure type nests inside a type argument" {
+    let t = type_fixture("Vec<closure(u64) -> u64>")?
+    assert t.types.len() == 4;
+    assert match t.types[3].kind { SurfaceTypeKind.Path { name, args } => name == "Vec" && args.len() == 1 && args[0].index() == 2, _ => false };
+    assert t.types[2].kind is SurfaceTypeKind.StoredClosure
+}
+
+test "a stored closure type allows zero parameters and a unit result" {
+    let t = type_fixture("closure() -> ()")?
+    assert match t.types[1].kind { SurfaceTypeKind.StoredClosure { params, ret, capture } => params.len() == 0 && match ret { Option.Some(r) => t.types[r.index()].kind is SurfaceTypeKind.Unit, _ => false } && capture is Option.None, _ => false }
+}
+
+test "a stored closure with two capture slots is refused not guessed" {
+    assert stored_type_refusal("closure(u64) -> u64 from { Clock, Waker }", 32)
+}
+
+test "a stored closure type takes no needs or fails row yet" {
+    assert stored_type_refusal("closure(u64) -> u64 needs { S }", 20);
+    assert stored_type_refusal("closure(u64) -> u64 fails { E }", 20)
+}
+
+test "a stored closure with a capture slot is refused at resolve" {
+    assert stored_resolve_refusal("namespace t;\nfn f(c2: u64) -> u64 { let c: closure(u64) -> u64 from { Clock } = c2\n c }", "stored_closure_capture_unsupported")
+}
+
+test "a capture-free stored closure type is refused at resolve too" {
+    assert stored_resolve_refusal("namespace t;\nfn f(c2: u64) -> u64 { let c: closure(u64) -> u64 = c2\n c }", "stored_closure_type_unsupported")
+}

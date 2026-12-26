@@ -379,6 +379,7 @@ pub enum ImplMarkerError {
     View { position: ImplTargetPosition }
     Function { position: ImplTargetPosition }
     Closure { position: ImplTargetPosition }
+    StoredClosure { position: ImplTargetPosition }
     Simd { position: ImplTargetPosition }
     TraitObject { position: ImplTargetPosition }
     Splice { position: ImplTargetPosition }
@@ -519,6 +520,7 @@ priv fn slug_walk(
                     .View => return .Err(.View { position })
                     .Fn => return .Err(.Function { position })
                     .Closure => return .Err(.Closure { position })
+                    .StoredClosure => return .Err(.StoredClosure { position })
                     .Simd => return .Err(.Simd { position })
                     .Any => return .Err(.TraitObject { position })
                     .Splice => return .Err(.Splice { position })
@@ -568,6 +570,8 @@ priv fn impl_marker_error_detail(error: ImplMarkerError) -> (blood.Code, str) {
         )
         .Closure { position } =>
             (.UnsupportedType, impl_target_kind_message(position, "a closure type"))
+        .StoredClosure { position } =>
+            (.UnsupportedType, impl_target_kind_message(position, "a stored closure type (`closure(...)`); stored closures have no checker yet (A1 phase one)"))
         .Simd { position } =>
             (.UnsupportedType, impl_target_kind_message(position, "a `simd` vector type"))
         .TraitObject { position } =>
@@ -585,6 +589,22 @@ pub fn impl_marker_diag(error: ImplMarkerError, span: blood.TextSpan) -> blood.D
 
 pub fn refuse_attrs(attrs: Vec<blood.SurfaceAttr>) fails { blood.Unsupported } {
     if attrs.len() != 0 { fail gap(attrs[0].span, blood.Feature.Construct { what: blood.Construct.Malformed }) }
+}
+
+/// Pop one bare `@sealed` from an item's attributes (b1-sealed): at most one, no arguments.
+/// `trait` and `service` consume the flag; every other owner keeps refusing the attribute, and
+/// the nominal dispatch reports it as `sealed_wrong_owner`.
+pub fn split_sealed(attrs: Vec<blood.SurfaceAttr>) -> (bool, Vec<blood.SurfaceAttr>) fails { blood.Rejected } {
+    let sealed = false
+    let rest: Vec<blood.SurfaceAttr> = Vec.with_capacity<blood.SurfaceAttr>(attrs.len())
+    for a: blood.SurfaceAttr in attrs {
+        if a.path == "sealed" {
+            if a.args.len() != 0 { fail word_reject(blood.Code.Syntax, a.span, "@sealed is a bare attribute: it takes no arguments") }
+            if sealed { fail word_reject(blood.Code.Syntax, a.span, "one @sealed per item") }
+            sealed = true
+        } else { rest.push(a.clone()) }
+    }
+    (sealed, rest)
 }
 
 priv fn pure_trait_needs_rejected(kind: str, name: str, span: blood.TextSpan) -> blood.Rejected {
@@ -1045,6 +1065,8 @@ pub fn item_trait(
     mut c: Ctx, it: blood.SurfaceItem,
     generics: Vec<blood.SurfaceGeneric>, members: Vec<blood.SurfaceMemberId>,
 ) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
+    let (sealed, trait_attrs) = split_sealed(it.attrs)?
+    let it = blood.SurfaceItem { attrs: trait_attrs, ..it.clone() }
     let owner = GenericOwner.Code { what: "trait", derived: false }
     let gs = item_generics_for_vis(mut c, generics, owner, it.private_item)?
     let parsed = parse_trait_deriver_attrs(c.s, it, members.len())?
@@ -1104,7 +1126,7 @@ pub fn item_trait(
         _ => fail gap(m.span, blood.Feature.TraitCall)
     } }
     let defaults = default_bodies(mut c, it, members, true)?
-    blood.DefKind.Trait { origin: item_origin(it, c.ns, it.name, c.path), type_params: gs, ops, deriver_fn: deriver, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults }
+    blood.DefKind.Trait { origin: item_origin(it, c.ns, it.name, c.path), type_params: gs, ops, deriver_fn: deriver, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults, sealed }
 }
 
 /// `it` without its `@lang("word")`, which goes on `c.d.lang`: one per std or compiler `fn`,
@@ -1190,6 +1212,7 @@ pub fn nominal_attrs(c: Ctx, it: blood.SurfaceItem, copy_at: Option<blood.TextSp
             out.interior_mut = true
         }
         "interior_mut" => fail word_reject(blood.Code.UnsupportedType, a.span, "@interior_mut marks only a struct")
+        "sealed" => fail word_reject(blood.Code.UnsupportedType, a.span, "sealed_wrong_owner: `@sealed` marks only a `trait` or a `service`; a struct or enum keeps its fields closed with `priv`")
         _ => out.attrs.push(a.clone())
     } }
     out
