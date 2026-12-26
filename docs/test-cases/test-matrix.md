@@ -1,0 +1,16 @@
+# 用例矩阵：语言设计议题 → 验收用例
+
+来源设计条目指 docs/specs 将覆盖的议题（当前 docs/specs 为空，本文档引用其计划条目）。仓库事实列只引用现有文件可核对的内容。回归映射按仓库惯例落在 `*_tests.blood`（多为 `compiler/own/`）或 `docs/features/examples/ownership-spec/` 示例程序（有意被拒者在 docs/package.blood `unloaded` 登记）。所有行状态 = **待实现**。
+
+| 用例ID | 场景 | 来源设计条目 | 现有仓库事实 | 回归映射 | 状态 |
+|---|---|---|---|---|---|
+| TC-01 | 线性单捕获闭包被调用两次应拒绝（捕获按值参与闭包结构，重复调用违反线性） | 存储闭包（规则15设计：闭包是捕获的 struct） | ownership-spec.md 规则15：捕获闭包直传调用可接受，存储被拒 `unsup:closure`；docs/features/examples/ownership-spec/k_closure.blood | compiler/own/closure_capture_held_tests.blood、closure_remap_tests.blood；新示例 docs/features/examples/ownership-spec/ | 待实现 |
+| TC-02 | 捕获 `mut` place 的闭包，效果行需随捕获推导并随调用约定（`f`/`mut f`/`move f`）变化 | 效果行闭包（规则15设计） | ownership-spec.md 规则15：参数说明闭包如何被调用；docs/guide/effects.md（fails/needs 声明、`undeclared_failure`） | compiler/own/closure_remap_tests.blood；新示例 k_closure 扩展 | 待实现 |
+| TC-03 | 带 `@sealed` 的类型在闭包捕获/字段存储处拒绝逃逸或子类型宽化 | @sealed | ownership-spec.md「Where a view can go」表：stored closure 行 not yet；docs/features/examples/ownership-spec/k_field_view.blood（view 字段锁源） | compiler/own/ 下 held/sig_widen 系列（sig_widen_tests.blood）；新用例 | 待实现 |
+| TC-04 | range/slice 模式匹配切片时产生的 view 服从借用锁（匹配期间锁源切片） | range/slice 模式 | ownership-spec.md 规则11：slice 仍锁源（`s[0..1]` vs `s[0..1].clone()`）；规则3：loan 止于 holder 最后使用 | compiler/own/bvr_refusal_tests.blood、p0_147_ro_slice_tests.blood、split_at_mut_tests.blood；新用例 | 待实现 |
+| TC-05 | 约束谱系：call-site 精化的约束沿调用链传播并在放宽处报错 | 约束谱系（origin/refinement） | ownership-spec.md：签名 summary 向上重检 caller（同一 run 内 caller 重查）；compiler/own/from_elision_tests.blood、flow_origin_cow_tests.blood | compiler/own/from_elision_tests.blood、flow_origin_cow_tests.blood、live_sig_p1_tests.blood | 待实现 |
+| TC-06 | 未捕获的失败必须被 catch 或入 `fails`；catch guard 只读（赋值/移动/defer/fail 应拒绝） | 错误模型 | docs/guide/effects.md：`unhandled_failure`、`invalid_pattern_guard`、`SilentCatch`/`EmptyCatchSwallow` 警告、`unreachable_catch_arm` | docs/features/examples/trait-calls/type_form.blood 惯例；新 errors_tests.blood（compiler/own/check/ 下效果检查） | 待实现 |
+| TC-07 | 跨 `fork` 共享非 `shareable` 状态应拒绝；线性 Channel 句柄不得复制使用 | 发送性（Shareable/Portable） | docs/guide/concurrency.md：Workers 仅达 `shareable` 服务（`Mutex`/`Atomic`）；`Channel<T>: ?Discard + std.Portable` | compiler/own/linear_service_join_tests.blood、linear_trap_tests.blood、crossing_tests.blood；新用例 | 待实现 |
+| TC-08 | wasm 目标上 `Channel.recv` 等待后续任务永不返回——用例应断言 `recv_timeout` 立即 `Timeout`、`recv` 不可达 | wasm 阻塞 | docs/guide/concurrency.md：On WebAssembly, tasks run in turn；`recv_timeout` gives `Timeout` at once | 新用例 @target(os: "wasm")（docs/guide/testing.md 属性表）；配 `--engine vm`/native 分层说明 | 待实现 |
+| TC-09 | `comptime` 求值结果按指纹缓存：同一输入命中缓存，输入变化失效重算 | comptime 指纹 | ownership-spec.md 规则15：`invalid_const_expression`（const/refined 上下文）；AGENTS.md「Canonical caches only」（Stage<R>/store_v2） | 新用例 compiler/own/comptime_fingerprint_tests.blood（命名遵循 *_tests.blood 惯例） | 待实现 |
+| TC-10 | 元素视图存活期间写同一元素为 `live_view`；跨元素写入放行（place 粒度锁定） | 存储闭包之外的规则面（引用规则4/5/6 作为验收基线） | ownership-spec.md 规则4/5/6；docs/features/examples/ownership-spec/r4_refused.blood、r5_refused.blood、r6.blood | compiler/own/element_ownership_tests.blood、live_tests.blood | 待实现 |
